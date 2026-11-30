@@ -2,8 +2,6 @@
 
 NOVA est une entité de trading autonome pilotée par Claude. Elle naît avec 50 €, paie un loyer chaque jour et meurt si son capital passe sous un seuil. Si elle gagne de l'argent, elle monte en rang : son loyer baisse, ses limites s'élargissent, son cerveau devient plus puissant et elle peut créer des sous-agents.
 
-> ⚠️ Projet expérimental. Un bot autonome peut perdre tout l'argent qu'on lui confie, surtout sur les cryptos très volatiles. Commence en simulation et n'alloue en réel que ce que tu acceptes de perdre.
-
 ## Démarrer en 2 minutes
 
 1. Installe **Python 3.9 ou plus récent** : https://www.python.org/downloads/ (sous Windows, coche « Add Python to PATH »).
