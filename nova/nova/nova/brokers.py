@@ -1,0 +1,194 @@
+"""Exécution des ordres : simulateur interne, Alpaca (paper/réel), Binance (testnet/réel).
+
+Chaque broker renvoie un « fill » : {qty, price_eur, fee_eur, ref}. Le registre interne du bot
+(cash, positions) reste la source de vérité : le bot ne voit et ne dépense que l'argent qui lui est alloué,
+même si le compte du broker contient davantage.
+"""
+import hashlib
+import hmac
+import math
+import time
+import urllib.parse
+
+from . import net
+
+BROKER_LABELS = {
+    "sim": "Simulateur interne (prix réels, argent fictif)",
+    "alpaca_paper": "Alpaca — Paper trading",
+    "binance_testnet": "Binance — Testnet",
+    "alpaca_live": "Alpaca — Compte réel",
+    "binance_live": "Binance — Compte réel",
+}
+PAPER_BROKERS = ["sim", "alpaca_paper", "binance_testnet"]
+LIVE_BROKERS = ["alpaca_live", "binance_live"]
+
+
+class BrokerError(Exception):
+    pass
+
+
+class SimBroker:
+    name = "sim"
+    supports = {"crypto", "stock"}
+
+    def __init__(self, rules):
+        self.fee = rules.get("sim_fee_pct", 0.1) / 100
+        self.slip = rules.get("sim_slippage_pct", 0.05) / 100
+
+    def buy(self, sym, kind, eur, price_eur, eurusd):
+        px = price_eur * (1 + self.slip)
+        fee = eur * self.fee
+        return {"qty": (eur - fee) / px, "price_eur": px, "fee_eur": fee, "ref": "sim"}
+
+    def sell(self, sym, kind, qty, price_eur, eurusd):
+        px = price_eur * (1 - self.slip)
+        gross = qty * px
+        return {"qty": qty, "price_eur": px, "fee_eur": gross * self.fee, "ref": "sim"}
+
+    def test(self):
+        return True, "Simulateur prêt : prix réels du marché, exécution fictive avec frais et glissement."
+
+
+class AlpacaBroker:
+    supports = {"crypto", "stock"}
+
+    def __init__(self, key, secret, paper):
+        if not key or not secret:
+            raise BrokerError("Clés Alpaca manquantes (onglet Connexions).")
+        self.name = "alpaca_paper" if paper else "alpaca_live"
+        self.base = "https://paper-api.alpaca.markets" if paper else "https://api.alpaca.markets"
+        self.h = {"APCA-API-KEY-ID": key, "APCA-API-SECRET-KEY": secret}
+
+    def _req(self, method, path, body=None, params=None):
+        try:
+            return net.request(method, self.base + path, headers=self.h, body=body, params=params)
+        except net.HttpError as e:
+            raise BrokerError(f"Alpaca : {e}")
+
+    @staticmethod
+    def _sym(sym, kind):
+        return f"{sym}/USD" if kind == "crypto" else sym
+
+    def _wait(self, oid):
+        for _ in range(20):
+            o = self._req("GET", f"/v2/orders/{oid}")
+            if o.get("status") == "filled":
+                return o
+            if o.get("status") in ("canceled", "rejected", "expired"):
+                raise BrokerError(f"Ordre {o.get('status')} par Alpaca")
+            time.sleep(1)
+        raise BrokerError("Ordre Alpaca non exécuté après 20 s (vérifie-le sur Alpaca)")
+
+    def buy(self, sym, kind, eur, price_eur, eurusd):
+        usd = math.floor(eur * eurusd * 100) / 100
+        if usd < 1:
+            raise BrokerError("Montant minimum Alpaca : 1 $")
+        o = self._req("POST", "/v2/orders", body={
+            "symbol": self._sym(sym, kind), "notional": f"{usd:.2f}", "side": "buy", "type": "market",
+            "time_in_force": "gtc" if kind == "crypto" else "day"})
+        o = self._wait(o["id"])
+        qty = float(o["filled_qty"])
+        px = float(o["filled_avg_price"]) / eurusd
+        return {"qty": qty, "price_eur": px, "fee_eur": max(0.0, eur - qty * px), "ref": o["id"]}
+
+    def sell(self, sym, kind, qty, price_eur, eurusd):
+        q = math.floor(qty * 1e9) / 1e9
+        o = self._req("POST", "/v2/orders", body={
+            "symbol": self._sym(sym, kind), "qty": f"{q:.9f}".rstrip("0").rstrip("."), "side": "sell",
+            "type": "market", "time_in_force": "gtc" if kind == "crypto" else "day"})
+        o = self._wait(o["id"])
+        return {"qty": float(o["filled_qty"]), "price_eur": float(o["filled_avg_price"]) / eurusd,
+                "fee_eur": 0.0, "ref": o["id"]}
+
+    def test(self):
+        a = self._req("GET", "/v2/account")
+        return True, (f"Connecté à {self.name} — statut {a.get('status')}, cash {float(a.get('cash', 0)):.2f} $, "
+                      f"valeur totale {float(a.get('equity', 0)):.2f} $")
+
+    def cash_eur(self, eurusd):
+        a = self._req("GET", "/v2/account")
+        return float(a.get("cash", 0)) / eurusd
+
+
+class BinanceBroker:
+    supports = {"crypto"}
+
+    def __init__(self, key, secret, testnet):
+        if not key or not secret:
+            raise BrokerError("Clés Binance manquantes (onglet Connexions).")
+        self.name = "binance_testnet" if testnet else "binance_live"
+        self.base = "https://testnet.binance.vision" if testnet else "https://api.binance.com"
+        self.key, self.secret = key, secret.encode()
+        self._filters = {}
+
+    def _signed(self, method, path, params):
+        params = dict(params, timestamp=int(time.time() * 1000), recvWindow=10000)
+        qs = urllib.parse.urlencode(params)
+        sig = hmac.new(self.secret, qs.encode(), hashlib.sha256).hexdigest()
+        try:
+            return net.request(method, f"{self.base}{path}?{qs}&signature={sig}", headers={"X-MBX-APIKEY": self.key})
+        except net.HttpError as e:
+            raise BrokerError(f"Binance : {e}")
+
+    def _step(self, pair):
+        if pair not in self._filters:
+            info = net.request("GET", self.base + "/api/v3/exchangeInfo", params={"symbol": pair})
+            f = {x["filterType"]: x for x in info["symbols"][0]["filters"]}
+            self._filters[pair] = float(f["LOT_SIZE"]["stepSize"])
+        return self._filters[pair]
+
+    @staticmethod
+    def _parse(o, base_asset, eurusd):
+        qty = float(o.get("executedQty", 0))
+        quote = float(o.get("cummulativeQuoteQty", 0))
+        if qty <= 0:
+            raise BrokerError(f"Ordre Binance non exécuté ({o.get('status')})")
+        fee_base = sum(float(f["commission"]) for f in o.get("fills", []) if f.get("commissionAsset") == base_asset)
+        fee_quote = sum(float(f["commission"]) for f in o.get("fills", []) if f.get("commissionAsset") == "USDT")
+        px = quote / qty / eurusd
+        return qty, fee_base, fee_quote / eurusd, px
+
+    def buy(self, sym, kind, eur, price_eur, eurusd):
+        if kind != "crypto":
+            raise BrokerError("Binance ne gère que la crypto")
+        usd = math.floor(eur * eurusd * 100) / 100
+        if usd < 5:
+            raise BrokerError("Montant minimum Binance : 5 USDT")
+        o = self._signed("POST", "/api/v3/order", {"symbol": sym + "USDT", "side": "BUY", "type": "MARKET",
+                                                   "quoteOrderQty": f"{usd:.2f}", "newOrderRespType": "FULL"})
+        qty, fee_base, fee_q, px = self._parse(o, sym, eurusd)
+        return {"qty": qty - fee_base, "price_eur": px, "fee_eur": fee_q + fee_base * px, "ref": str(o.get("orderId"))}
+
+    def sell(self, sym, kind, qty, price_eur, eurusd):
+        step = self._step(sym + "USDT")
+        dec = max(0, int(round(-math.log10(step)))) if step < 1 else 0
+        q = math.floor(qty / step) * step
+        if q <= 0:
+            raise BrokerError("Quantité trop petite pour Binance")
+        o = self._signed("POST", "/api/v3/order", {"symbol": sym + "USDT", "side": "SELL", "type": "MARKET",
+                                                   "quantity": f"{q:.{dec}f}", "newOrderRespType": "FULL"})
+        qty_f, _, fee_q, px = self._parse(o, sym, eurusd)
+        return {"qty": qty_f, "price_eur": px, "fee_eur": fee_q, "ref": str(o.get("orderId"))}
+
+    def test(self):
+        a = self._signed("GET", "/api/v3/account", {})
+        bal = {b["asset"]: float(b["free"]) for b in a.get("balances", []) if float(b["free"]) > 0}
+        return True, f"Connecté à {self.name} — USDT disponible : {bal.get('USDT', 0):.2f}, autorisé à trader : {a.get('canTrade')}"
+
+    def cash_eur(self, eurusd):
+        a = self._signed("GET", "/api/v3/account", {})
+        for b in a.get("balances", []):
+            if b["asset"] == "USDT":
+                return float(b["free"]) / eurusd
+        return 0.0
+
+
+def make_broker(name, config, rules):
+    b = config["brokers"]
+    if name == "sim":
+        return SimBroker(rules)
+    if name in ("alpaca_paper", "alpaca_live"):
+        return AlpacaBroker(b[name]["key"], b[name]["secret"], paper=name == "alpaca_paper")
+    if name in ("binance_testnet", "binance_live"):
+        return BinanceBroker(b[name]["key"], b[name]["secret"], testnet=name == "binance_testnet")
+    raise BrokerError(f"Broker inconnu : {name}")

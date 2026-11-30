@@ -1,0 +1,235 @@
+{
+ "worlds": {
+  "paper": {
+   "mode": "paper",
+   "running": true,
+   "paused_reason": "",
+   "generation": 1,
+   "prime_id": "G1",
+   "agents": {
+    "G1": {
+     "id": "G1",
+     "name": "NOVA-1",
+     "kind": "prime",
+     "parent": null,
+     "strategy": "",
+     "alive": true,
+     "born": 1796069748.4340322,
+     "died": null,
+     "cash_eur": 49.973697612424964,
+     "positions": {},
+     "allocated": 50.0,
+     "threshold": 30.0,
+     "rent_base": 0.5,
+     "peak": 50.0,
+     "xp": 0,
+     "rank": 0,
+     "mission": {
+      "status": "active",
+      "label": "Atteindre 52.00 € (+4 %) en 4 jours",
+      "target": 52.0,
+      "start": 1796069748.4340322,
+      "deadline": 1796415348.4340322,
+      "start_equity": 50.0,
+      "pct": 4
+     },
+     "missions_won": 0,
+     "missions_lost": 0,
+     "memory": [],
+     "watchlist": [],
+     "mood": "naissant",
+     "last_thought": "",
+     "stress": 3,
+     "realized": 0.0,
+     "rent_paid": 0.026302387575032532,
+     "brain_cost_eur": 0.0,
+     "fine_until": 0,
+     "fine_mult": 1.0,
+     "immune_until": 0,
+     "last_order_errors": [],
+     "next_child": 1
+    }
+   },
+   "vault": {
+    "balance": 0.026302387575032532,
+    "withdrawn": 0.0,
+    "history": []
+   },
+   "history": [
+    [
+     1796069748.4340322,
+     50.0,
+     50.0,
+     0.0,
+     2
+    ],
+    [
+     1796070657.358313,
+     49.9947,
+     49.9947,
+     0.0053,
+     2
+    ],
+    [
+     1796071566.6249492,
+     49.9895,
+     49.9895,
+     0.0105,
+     2
+    ],
+    [
+     1796072475.2730384,
+     49.9842,
+     49.9842,
+     0.0158,
+     2
+    ],
+    [
+     1796073384.6180189,
+     49.979,
+     49.979,
+     0.021,
+     2
+    ],
+    [
+     1796074293.4866052,
+     49.9737,
+     49.9737,
+     0.0263,
+     3
+    ],
+    [
+     1796074293.4866052,
+     49.9737,
+     49.9737,
+     0.0263,
+     3
+    ]
+   ],
+   "events": [
+    {
+     "t": 1796069748.4340322,
+     "real": 1796069781.1236293,
+     "kind": "birth",
+     "text": "Naissance de NOVA-1 avec 50.00 €. Seuil de mort : 30.00 €.",
+     "agent": "G1"
+    },
+    {
+     "t": 1796069748.4340322,
+     "real": 1796069789.9949558,
+     "kind": "mission",
+     "text": "Nouvelle mission : Atteindre 52.00 € (+4 %) en 4 jours.",
+     "agent": "G1"
+    },
+    {
+     "t": 1796069748.4340322,
+     "real": 1796069789.9950657,
+     "kind": "error",
+     "text": "Aucune clé API Claude : le bot ne peut pas penser. Ajoute-la dans Connexions.",
+     "agent": "G1"
+    },
+    {
+     "t": 1796070657.358313,
+     "real": 1796070698.9194372,
+     "kind": "error",
+     "text": "Aucune clé API Claude : le bot ne peut pas penser. Ajoute-la dans Connexions.",
+     "agent": "G1"
+    },
+    {
+     "t": 1796071566.6249492,
+     "real": 1796071608.186204,
+     "kind": "error",
+     "text": "Aucune clé API Claude : le bot ne peut pas penser. Ajoute-la dans Connexions.",
+     "agent": "G1"
+    },
+    {
+     "t": 1796072475.2730384,
+     "real": 1796072516.8348536,
+     "kind": "error",
+     "text": "Aucune clé API Claude : le bot ne peut pas penser. Ajoute-la dans Connexions.",
+     "agent": "G1"
+    },
+    {
+     "t": 1796073384.6180189,
+     "real": 1796073426.179927,
+     "kind": "error",
+     "text": "Aucune clé API Claude : le bot ne peut pas penser. Ajoute-la dans Connexions.",
+     "agent": "G1"
+    },
+    {
+     "t": 1796074293.4866052,
+     "real": 1796074335.0485878,
+     "kind": "error",
+     "text": "Aucune clé API Claude : le bot ne peut pas penser. Ajoute-la dans Connexions.",
+     "agent": "G1"
+    },
+    {
+     "t": 1796074293.4866052,
+     "real": 1796074718.7277234,
+     "kind": "system",
+     "text": "Pause : Mis en pause par le créateur.",
+     "agent": null
+    },
+    {
+     "t": 1796074293.4866052,
+     "real": 1796074719.2375946,
+     "kind": "system",
+     "text": "Le bot est réveillé.",
+     "agent": null
+    },
+    {
+     "t": 1796074293.4866052,
+     "real": 1796074728.6537213,
+     "kind": "error",
+     "text": "Aucune clé API Claude : le bot ne peut pas penser. Ajoute-la dans Connexions.",
+     "agent": "G1"
+    }
+   ],
+   "trades": [],
+   "cemetery": [],
+   "lessons": [],
+   "clock": 1796074293.4866052,
+   "last_tick_real": 1796074728.653732,
+   "tick_count": 7,
+   "day": "2026-11-30",
+   "day_start_equity": 49.973697612424964,
+   "api_usage": {
+    "calls": 0,
+    "input_tokens": 0,
+    "output_tokens": 0,
+    "cost_usd": 0.0
+   },
+   "last_errors": []
+  },
+  "live": {
+   "mode": "live",
+   "running": false,
+   "paused_reason": "",
+   "generation": 0,
+   "prime_id": null,
+   "agents": {},
+   "vault": {
+    "balance": 0.0,
+    "withdrawn": 0.0,
+    "history": []
+   },
+   "history": [],
+   "events": [],
+   "trades": [],
+   "cemetery": [],
+   "lessons": [],
+   "clock": 1796069748.4340382,
+   "last_tick_real": 0,
+   "tick_count": 0,
+   "day": "",
+   "day_start_equity": 0.0,
+   "api_usage": {
+    "calls": 0,
+    "input_tokens": 0,
+    "output_tokens": 0,
+    "cost_usd": 0.0
+   },
+   "last_errors": []
+  }
+ }
+}

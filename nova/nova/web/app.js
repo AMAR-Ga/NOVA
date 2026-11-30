@@ -1,0 +1,466 @@
+/* NOVA — interface */
+const S = { mode: localStorage.getItem("nova.mode") || "paper", tab: "dash", d: null, filter: "all", range: "all", formKey: "" };
+const $ = (q, el = document) => el.querySelector(q);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const nf = (n, d = 2) => (n ?? 0).toLocaleString("fr-FR", { minimumFractionDigits: d, maximumFractionDigits: d });
+const eur = (n, d = 2) => nf(n, d) + " €";
+const sgn = (n, d = 2, suf = " %") => (n >= 0 ? "+" : "") + nf(n, d) + suf;
+const cls = n => (n >= 0 ? "up" : "down");
+const tfmt = t => new Date(t * 1000).toLocaleString("fr-FR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
+const price = p => p >= 100 ? nf(p, 2) : p >= 1 ? nf(p, 4) : p >= 1e-4 ? p.toPrecision(4) : p.toExponential(3);
+const dur = s => { s = Math.max(0, Math.round(s)); const m = Math.floor(s / 60); return m >= 60 ? `${Math.floor(m / 60)} h ${m % 60} min` : `${m}:${String(s % 60).padStart(2, "0")}`; };
+
+/* ------------------------------------------------------------------ API */
+async function api(path, body) {
+  const r = await fetch(path, body ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {});
+  return r.json();
+}
+function toast(msg, kind = "ok") {
+  const t = document.createElement("div"); t.className = "toast " + kind; t.textContent = msg;
+  $("#toast").appendChild(t); setTimeout(() => t.remove(), kind === "err" ? 7000 : 3500);
+}
+async function act(action, extra = {}) {
+  const r = await api("/api/action", { mode: S.mode, action, ...extra });
+  r.ok ? toast(r.msg === "OK" ? "C'est fait." : r.msg) : toast(r.error, "err");
+  await poll(); return r.ok;
+}
+function ask({ title, text = "", label = "Montant (€)", value = "", confirm = "Valider", danger = false, input = true, extra = "" }) {
+  return new Promise(res => {
+    $("#modal-box").innerHTML = `<h3>${esc(title)}</h3><p class="muted small">${text}</p>${extra}
+      ${input ? `<div class="field"><label>${esc(label)}</label><input id="ask-in" value="${esc(value)}" ${label.includes("€") ? 'type="number" step="0.01" min="0"' : ""}></div>` : ""}
+      <div class="row" style="margin-top:16px;justify-content:flex-end"><button class="btn ghost" id="ask-no">Annuler</button>
+      <button class="btn ${danger ? "danger" : "primary"}" id="ask-ok">${esc(confirm)}</button></div>`;
+    $("#modal").classList.remove("hidden");
+    const inp = $("#ask-in"); inp && inp.focus();
+    const done = v => { $("#modal").classList.add("hidden"); res(v); };
+    $("#ask-no").onclick = () => done(null);
+    $("#ask-ok").onclick = () => done(inp ? inp.value : true);
+    inp && inp.addEventListener("keydown", e => e.key === "Enter" && done(inp.value));
+  });
+}
+
+/* ------------------------------------------------------------------ boucle */
+async function poll() {
+  try { S.d = await api("/api/state?mode=" + S.mode); render(); }
+  catch (e) { $("#status").innerHTML = `<span class="pill dead">Serveur injoignable — relance NOVA</span>`; }
+}
+setInterval(poll, 2500);
+setInterval(() => { const el = $("#cd"); if (el && S.d && S.d.next_tick_in != null) { S.d.next_tick_in = Math.max(0, S.d.next_tick_in - 1); el.textContent = dur(S.d.next_tick_in); } }, 1000);
+
+const prime = () => S.d && S.d.agents.find(a => a.id === S.d.prime_id && a.alive);
+
+function render() {
+  const d = S.d; if (!d) return;
+  document.body.classList.toggle("live", S.mode === "live");
+  document.querySelectorAll(".mode").forEach(b => b.classList.toggle("on", b.dataset.mode === S.mode));
+  document.querySelectorAll("#tabs button").forEach(b => b.classList.toggle("on", b.dataset.tab === S.tab));
+  const p = prime();
+  const stress = p ? p.stress : 0;
+  document.documentElement.style.setProperty("--pulse", (60 / (55 + stress * 1.25)).toFixed(2) + "s");
+  let st = "";
+  if (d.demo) st += `<span class="pill demo">démo hors-ligne</span>`;
+  if (S.mode === "live") st += `<span class="pill ${d.config.worlds.live.armed ? "dead" : "paused"}">${d.config.worlds.live.armed ? "argent réel armé" : "réel désarmé"}</span>`;
+  st += p ? (d.running ? `<span class="pill alive">● en vie</span>` : `<span class="pill paused">en pause</span>`) : `<span class="pill dead">${d.generation ? "† mort" : "pas encore né"}</span>`;
+  if (d.busy) st += `<span class="blink">${esc(d.busy)}</span>`;
+  else if (d.running && d.next_tick_in != null) st += `<span>réveil dans <b id="cd">${dur(d.next_tick_in)}</b></span>`;
+  $("#status").innerHTML = st;
+  const views = { dash: vDash, agents: vAgents, journal: vJournal, vault: vVault, grave: vGrave, connect: vConnect, settings: vSettings };
+  if (S.tab === "connect" || S.tab === "settings") {
+    const key = S.tab + S.mode;
+    if (S.formKey !== key) { $("#main").innerHTML = views[S.tab](); S.formKey = key; bindForms(); }
+    return;
+  }
+  S.formKey = "";
+  const sc = window.scrollY, inner = [...document.querySelectorAll("#main .scroll, #main .feed")].map(e => e.scrollTop);
+  $("#main").innerHTML = views[S.tab]();
+  window.scrollTo(0, sc);
+  document.querySelectorAll("#main .scroll, #main .feed").forEach((e, i) => { if (inner[i]) e.scrollTop = inner[i]; });
+  const cv = $("#chart"); if (cv) drawChart(cv);
+}
+
+/* ------------------------------------------------------------------ tableau de bord */
+function ecgPath(stress) {
+  const amp = 10 + stress * 0.18; let x = 0, dpath = "M0 23";
+  while (x < 600) { dpath += ` L${x + 30} 23 L${x + 36} ${23 - amp * .3} L${x + 42} 23 L${x + 48} 26 L${x + 53} ${23 - amp} L${x + 58} ${23 + amp * .6} L${x + 63} 23 L${x + 80} 23 L${x + 90} ${23 - amp * .25} L${x + 100} 23`; x += 100; }
+  return dpath;
+}
+function vDash() {
+  const d = S.d, p = prime();
+  const liveWarn = S.mode === "live" && !d.config.worlds.live.armed
+    ? `<div class="notice red" style="margin-bottom:16px"><b>Mode réel désarmé.</b> Ici, le bot utilise de l'argent réel. Pour l'activer : connecte un broker réel dans <b>Connexions</b>, puis arme le mode dans <b>Réglages</b>. Commence par faire tes preuves en simulation.</div>` : "";
+  if (!p) return liveWarn + vBirth() + `<div class="grid" style="margin-top:16px">${panelChart()}</div>`;
+  const eq = p.equity, ch = (eq / p.allocated - 1) * 100;
+  const lifeFrac = Math.max(0, Math.min(1, (eq - p.threshold) / Math.max(1e-6, Math.max(p.peak, p.allocated) - p.threshold)));
+  const nxt = p.next_rank, xpFrac = nxt ? (p.xp - p.rank_floor) / (nxt.xp - p.rank_floor) : 1;
+  const stCls = p.stress >= 65 ? "st-hi" : p.stress >= 35 ? "st-mid" : "";
+  const m = p.mission;
+  let missionHtml = `<div class="empty">Aucune mission pour l'instant.</div>`;
+  if (m) {
+    const prog = Math.max(0, Math.min(1, (eq - m.start_equity) / Math.max(1e-6, m.target - m.start_equity)));
+    const left = m.deadline - d.clock;
+    const stt = { active: `<span class="chip w">en cours</span>`, won: `<span class="chip g">réussie</span>`, lost: `<span class="chip b">échouée</span>` }[m.status];
+    missionHtml = `<div class="spread"><b>${esc(m.label)}</b>${stt}</div>
+      <div class="meter"><div class="lbl"><span>Progression</span><b>${nf(prog * 100, 0)} %</b></div><div class="bar"><i style="width:${prog * 100}%"></i></div></div>
+      ${m.status === "active" ? `<div class="meter"><div class="lbl"><span>Temps restant</span><b>${left > 0 ? dur(left) : "écoulé"}</b></div><div class="bar stress"><i style="width:${Math.min(100, (1 - left / (m.deadline - m.start)) * 100)}%"></i></div></div>` : ""}
+      <p class="small muted" style="margin:10px 0 0">Réussite : +150 XP et 24 h sans loyer. Échec : −75 XP et loyer ×1,5 pendant 48 h.</p>`;
+  }
+  const last = [...d.events].reverse().find(e => e.kind === "thought" && e.agent === p.id);
+  const kids = d.agents.filter(a => a.alive && a.kind === "agent");
+  return liveWarn + `
+  <div class="grid g-dash">
+    <div class="stack">
+      <div class="panel ${p.stress >= 65 ? "danger" : ""}">
+        <h3>Noyau vital <span class="r chip v">${esc(p.rank_name)}</span></h3>
+        <div class="core">
+          <div class="orb ${stCls}"><div class="orb-in">
+            <div class="orb-name">${esc(p.name)} · GÉN ${d.generation}</div>
+            <div class="orb-eq">${eur(eq)}</div>
+            <div class="orb-ch ${cls(ch)}">${sgn(ch)}<small>depuis la naissance</small></div>
+            <div class="small muted" style="margin-top:6px">humeur : <b style="color:var(--txt)">${esc(p.mood || "—")}</b></div>
+          </div></div>
+          <svg class="ecg" viewBox="0 0 600 46" preserveAspectRatio="none"><path d="${ecgPath(p.stress)}"/></svg>
+        </div>
+        <div class="meter"><div class="lbl"><span>Vie (marge avant la mort)</span><b>${eur(eq - p.threshold)}</b></div><div class="bar life"><i style="width:${lifeFrac * 100}%"></i></div></div>
+        <div class="meter"><div class="lbl"><span>Stress</span><b>${p.stress}/100</b></div><div class="bar stress"><i style="width:${p.stress}%"></i></div></div>
+        <div class="meter"><div class="lbl"><span>XP ${nxt ? "→ " + esc(nxt.name) : "(rang max)"}</span><b>${nf(p.xp, 0)}${nxt ? " / " + nxt.xp : ""}</b></div><div class="bar xp"><i style="width:${xpFrac * 100}%"></i></div></div>
+        <div class="row small muted" style="margin-top:14px">
+          <span class="chip">seuil de mort ${eur(p.threshold)}</span>
+          <span class="chip ${p.immune ? "g" : p.fined ? "b" : ""}">loyer ${eur(p.rent_now)}/j${p.immune ? " · immunité" : p.fined ? " · amende" : ""}</span>
+          <span class="chip c">${esc(p.model)}</span>
+        </div>
+      </div>
+      <div class="panel"><h3>Mission</h3>${missionHtml}</div>
+      <div class="panel"><h3>Commandes</h3>
+        <div class="row">
+          ${d.running ? `<button class="btn" data-act="pause">⏸ Pause</button>` : `<button class="btn primary" data-act="start">▶ Réveiller</button>`}
+          <button class="btn" data-act="tick" ${d.running ? "" : "disabled"}>⚡ Réfléchir maintenant</button>
+          <button class="btn" data-act="fund">＋ ${S.mode === "paper" ? "Donner des fonds fictifs" : "Allouer de l'argent réel"}</button>
+          <button class="btn danger" data-act="panic">⛔ Urgence : tout vendre</button>
+        </div>
+        ${d.paused_reason && !d.running ? `<p class="small" style="color:var(--warn);margin:12px 0 0">${esc(d.paused_reason)}</p>` : ""}
+      </div>
+    </div>
+    <div class="stack">
+      <div class="kpis">
+        <div class="kpi"><div class="k">Capital total</div><div class="v">${eur(d.total_equity)}</div><div class="s">${kids.length ? `dont ${kids.length} sous-agent(s)` : "bot principal"}</div></div>
+        <div class="kpi"><div class="k">Cash disponible</div><div class="v">${eur(p.cash_eur)}</div><div class="s">${p.positions.length} position(s)</div></div>
+        <div class="kpi"><div class="k">Coffre</div><div class="v" style="color:var(--vi)">${eur(d.vault.balance)}</div><div class="s">loyers encaissés</div></div>
+        <div class="kpi"><div class="k">Survie sans gain</div><div class="v" style="color:${p.runway_days != null && p.runway_days < 10 ? "var(--bad)" : "var(--txt)"}">${p.runway_days == null ? "∞" : nf(p.runway_days, 1) + " j"}</div><div class="s">au loyer actuel</div></div>
+      </div>
+      ${panelChart()}
+      <div class="panel"><h3>Flux de conscience <span class="r">${last ? `<span class="chip">${tfmt(last.t)}</span> <span class="chip w">${esc(last.data?.mood || "")}</span>` : ""}</span></h3>
+        ${last ? `<div class="thought">${esc(last.text)}</div><p class="small muted" style="margin:10px 0 0">Décision : <b style="color:var(--txt)">${esc(last.data?.orders || "")}</b> · cerveau ${esc(last.data?.model || "")}</p>` : `<div class="empty">Le bot n'a pas encore pensé. ${d.running ? "Premier réveil imminent…" : "Réveille-le."}</div>`}
+        ${(() => { const msg = [...d.events].reverse().find(e => e.kind === "message"); return msg ? `<div class="notice blue" style="margin-top:14px"><b>Message pour toi</b> — ${esc(msg.text)}</div>` : ""; })()}
+      </div>
+      <div class="panel"><h3>Positions</h3>${positionsTable(p.positions)}</div>
+      <div class="grid g2">
+        <div class="panel"><h3>Radar de marché <span class="r small">actions US : ${d.stocks_open == null ? "?" : d.stocks_open ? "ouvert" : "fermé"}</span></h3>${marketTable()}</div>
+        <div class="panel"><h3>Derniers évènements</h3><div class="feed scroll">${feed(d.events.slice(-25).reverse())}</div></div>
+      </div>
+    </div>
+  </div>`;
+}
+function vBirth() {
+  const d = S.d, r = d.config.worlds[S.mode].rules, g = d.cemetery[d.cemetery.length - 1];
+  return `<div class="panel birth">
+    <div class="egg"></div>
+    <h2>${d.generation ? "LA LIGNÉE ATTEND" : "DONNE-LUI LA VIE"}</h2>
+    <p class="muted">${d.generation ? `${esc(g?.name || "")} est mort. ${g?.last_words ? `Ses derniers mots : « ${esc(g.last_words)} »` : ""}` : "Un nouvel être va naître avec un capital, un seuil de mort et un loyer à payer. Il devra gagner de l'argent pour survivre."}</p>
+    <p class="small muted">Seuil de mort : <b>${eur(r.death_threshold)}</b> · loyer ${eur(r.rent_per_day)}/jour · réflexion toutes les ${r.tick_minutes} min${d.lessons.length ? ` · ${Math.min(8, d.lessons.length)} leçon(s) héritée(s)` : ""}</p>
+    <div class="row" style="justify-content:center;margin-top:18px">
+      <button class="btn primary" data-act="newgen" data-src="new">✦ ${S.mode === "paper" ? `Naissance avec ${eur(r.initial_capital, 0)} fictifs` : "Naissance avec de l'argent réel"}</button>
+      ${d.vault.balance > r.death_threshold ? `<button class="btn" data-act="newgen" data-src="vault">Naissance financée par le coffre (${eur(d.vault.balance)})</button>` : ""}
+    </div>
+    ${S.mode === "paper" && !d.config.claude.api_key && !d.demo ? `<p class="small" style="color:var(--warn);margin-top:16px">Aucune clé Claude : ajoute-la dans Connexions, ou active la démo hors-ligne dans Réglages pour voir l'application tourner.</p>` : ""}
+  </div>`;
+}
+function positionsTable(pos) {
+  if (!pos.length) return `<div class="empty">Aucune position : tout est en cash.</div>`;
+  return `<table><tr><th>Actif</th><th>Quantité</th><th>Prix moyen</th><th>Prix actuel</th><th>Valeur</th><th>P&L</th></tr>
+  ${pos.map(x => `<tr><td><b>${esc(x.symbol)}</b> <span class="muted">${x.type === "stock" ? "action" : "crypto"}</span></td><td>${x.qty.toPrecision(5)}</td>
+  <td>${price(x.avg)}</td><td>${price(x.price)}</td><td>${eur(x.value)}</td><td class="${cls(x.pnl)}">${sgn(x.pnl_pct)} (${eur(x.pnl)})</td></tr>`).join("")}</table>`;
+}
+function sparkSvg(v) {
+  if (!v || v.length < 2) return "";
+  const mn = Math.min(...v), mx = Math.max(...v), r = mx - mn || 1;
+  const pts = v.map((y, i) => `${(i / (v.length - 1) * 80).toFixed(1)},${(22 - (y - mn) / r * 20).toFixed(1)}`).join(" ");
+  return `<svg class="spark" viewBox="0 0 80 24"><polyline points="${pts}" fill="none" stroke="${v[v.length - 1] >= v[0] ? "#3dffa8" : "#ff2d6f"}" stroke-width="1.5"/></svg>`;
+}
+function marketTable() {
+  const m = S.d.market; if (!m.length) return `<div class="empty">Pas encore de données de marché.</div>`;
+  return `<div class="scroll"><table><tr><th>Actif</th><th>Prix €</th><th>24 h</th><th>7 j</th><th>Tendance</th></tr>
+  ${m.slice(0, 25).map(x => `<tr><td><b>${esc(x.symbol)}</b></td><td>${price(x.price_eur)}</td><td class="${cls(x.ch24h)}">${sgn(x.ch24h, 1)}</td><td class="${cls(x.ch7d)}">${sgn(x.ch7d, 1)}</td><td>${sparkSvg(x.spark)}</td></tr>`).join("")}</table></div>`;
+}
+const agentName = id => (S.d.agents.find(a => a.id === id) || {}).name || id || "";
+function feed(evs) {
+  if (!evs.length) return `<div class="empty">Rien pour l'instant.</div>`;
+  const ico = { thought: "◈", trade: "⇄", death: "†", birth: "✦", rank: "▲", mission: "◎", spawn: "⊕", error: "!", message: "✉", vault: "▣", system: "·" };
+  return evs.map(e => `<div class="ev ${e.kind}"><div class="tm">${tfmt(e.t)}</div><div>${ico[e.kind] || "·"} ${e.agent && e.kind !== "thought" ? `<b>${esc(agentName(e.agent))}</b> · ` : ""}<span class="tx">${esc(e.kind === "thought" ? `${agentName(e.agent)} pense : ${e.text.slice(0, 260)}${e.text.length > 260 ? "…" : ""}` : e.text)}</span></div></div>`).join("");
+}
+
+/* ------------------------------------------------------------------ graphique */
+function panelChart() {
+  const p = prime();
+  return `<div class="panel"><h3>Courbe de vie
+    <span class="r row"><span class="legend"><span><i style="background:var(--cy)"></i>capital</span><span><i style="background:var(--vi)"></i>coffre</span><span><i style="background:var(--bad)"></i>seuil de mort</span></span>
+    ${["24h", "7j", "all"].map(r => `<button class="chip ${S.range === r ? "c" : ""}" data-range="${r}" style="background:none;cursor:pointer">${r === "all" ? "tout" : r}</button>`).join("")}</span></h3>
+    ${S.d.history.length ? `<div class="chart-wrap"><canvas id="chart"></canvas><div class="tip" id="tip"></div></div>` : `<div class="empty">La courbe apparaîtra après le premier réveil${p ? "" : " d'un bot"}.</div>`}</div>`;
+}
+function drawChart(cv) {
+  let h = S.d.history; if (!h.length) return;
+  const span = { "24h": 86400, "7j": 7 * 86400 }[S.range];
+  if (span) { const t0 = h[h.length - 1][0] - span; h = h.filter(x => x[0] >= t0); if (h.length < 2) h = S.d.history.slice(-2); }
+  const p = prime(), thr = p ? p.threshold : S.d.config.worlds[S.mode].rules.death_threshold;
+  const dpr = window.devicePixelRatio || 1, W = cv.clientWidth, H = cv.clientHeight;
+  cv.width = W * dpr; cv.height = H * dpr;
+  const c = cv.getContext("2d"); c.scale(dpr, dpr);
+  const pad = { l: 52, r: 12, t: 10, b: 24 };
+  const vals = h.map(x => x[1]).concat([thr]);
+  let mn = Math.min(...vals), mx = Math.max(...vals); const rg = (mx - mn) || 1; mn -= rg * .08; mx += rg * .08;
+  const t0 = h[0][0], t1 = h[h.length - 1][0] || t0 + 1;
+  const X = t => pad.l + (t - t0) / Math.max(1, t1 - t0) * (W - pad.l - pad.r);
+  const Y = v => pad.t + (1 - (v - mn) / (mx - mn)) * (H - pad.t - pad.b);
+  c.font = "10px monospace"; c.fillStyle = "#7d8bab"; c.strokeStyle = "rgba(120,200,255,.08)";
+  for (let i = 0; i <= 4; i++) { const v = mn + (mx - mn) * i / 4, y = Y(v); c.beginPath(); c.moveTo(pad.l, y); c.lineTo(W - pad.r, y); c.stroke(); c.fillText(nf(v, 1) + "€", 4, y + 3); }
+  // stress (fond)
+  h.forEach((x, i) => { if (i && x[4] > 30) { c.fillStyle = `rgba(255,45,111,${(x[4] - 30) / 70 * .18})`; c.fillRect(X(h[i - 1][0]), pad.t, X(x[0]) - X(h[i - 1][0]) + 1, H - pad.t - pad.b); } });
+  // seuil
+  c.setLineDash([6, 5]); c.strokeStyle = "#ff2d6f"; c.lineWidth = 1.2; c.beginPath(); c.moveTo(pad.l, Y(thr)); c.lineTo(W - pad.r, Y(thr)); c.stroke(); c.setLineDash([]);
+  c.fillStyle = "#ff2d6f"; c.fillText("MORT " + nf(thr, 0) + "€", W - pad.r - 70, Y(thr) - 5);
+  // coffre (tracé seulement dans la zone visible)
+  c.save(); c.beginPath(); c.rect(pad.l, pad.t, W - pad.l - pad.r, H - pad.t - pad.b); c.clip();
+  c.strokeStyle = "#9b6bff"; c.lineWidth = 1.5; c.beginPath(); h.forEach((x, i) => i ? c.lineTo(X(x[0]), Y(x[3])) : c.moveTo(X(x[0]), Y(x[3]))); c.stroke(); c.restore();
+  // capital
+  const g = c.createLinearGradient(0, pad.t, 0, H - pad.b); g.addColorStop(0, "rgba(39,240,255,.28)"); g.addColorStop(1, "rgba(39,240,255,0)");
+  c.beginPath(); h.forEach((x, i) => i ? c.lineTo(X(x[0]), Y(x[1])) : c.moveTo(X(x[0]), Y(x[1])));
+  c.lineTo(X(t1), H - pad.b); c.lineTo(X(t0), H - pad.b); c.closePath(); c.fillStyle = g; c.fill();
+  c.strokeStyle = "#27f0ff"; c.lineWidth = 2; c.shadowColor = "#27f0ff"; c.shadowBlur = 8; c.beginPath();
+  h.forEach((x, i) => i ? c.lineTo(X(x[0]), Y(x[1])) : c.moveTo(X(x[0]), Y(x[1]))); c.stroke(); c.shadowBlur = 0;
+  c.fillStyle = "#7d8bab"; c.fillText(tfmt(t0), pad.l, H - 6); const lt = tfmt(t1); c.fillText(lt, W - pad.r - c.measureText(lt).width, H - 6);
+  const tip = $("#tip");
+  cv.onmousemove = e => {
+    const r = cv.getBoundingClientRect(), mxp = e.clientX - r.left;
+    let best = h[0]; for (const x of h) if (Math.abs(X(x[0]) - mxp) < Math.abs(X(best[0]) - mxp)) best = x;
+    tip.style.display = "block"; tip.style.left = Math.min(W - 170, Math.max(0, X(best[0]) + 10)) + "px"; tip.style.top = "10px";
+    tip.innerHTML = `${tfmt(best[0])}<br>capital <b>${eur(best[1])}</b><br>coffre ${eur(best[3])}<br>stress ${best[4]}/100`;
+  };
+  cv.onmouseleave = () => tip.style.display = "none";
+}
+
+/* ------------------------------------------------------------------ agents */
+function vAgents() {
+  const d = S.d, ag = d.agents.filter(a => a.alive || a.kind === "agent");
+  const ranks = d.ranks.map((r, i) => `<tr><td><b>${esc(r.name)}</b></td><td>${r.xp}</td><td>×${r.rent_mult}</td><td>${r.pos_bonus >= 0 ? "+" : ""}${r.pos_bonus} pts</td><td>${{ base: "base", upgrade1: "amélioré", upgrade2: "supérieur" }[r.brain]}</td><td>${r.spawn ? "oui" : "—"}</td></tr>`).join("");
+  return `<div class="grid g2">${ag.length ? ag.map(agentCard).join("") : `<div class="panel"><div class="empty">Aucun agent vivant.</div></div>`}</div>
+  <div class="panel" style="margin-top:16px"><h3>Échelle des récompenses</h3>
+   <table><tr><th>Rang</th><th>XP</th><th>Loyer</th><th>Position max</th><th>Cerveau</th><th>Sous-agents</th></tr>${ranks}</table>
+   <p class="small muted">XP : +20 par euro gagné au-dessus du record, +150 par mission réussie, −75 par mission ratée. Un sous-agent rapporte 25 % de ses gains en XP à son parent.</p></div>`;
+}
+function agentCard(a) {
+  return `<div class="agent ${a.alive ? "" : "dead"}">
+    <div class="spread"><div><b style="font-size:16px">${esc(a.name)}</b> <span class="chip ${a.kind === "prime" ? "c" : "v"}">${a.kind === "prime" ? "principal" : "sous-agent"}</span> ${a.alive ? "" : `<span class="chip b">mort</span>`}</div><span class="mono">${eur(a.equity)}</span></div>
+    ${a.strategy ? `<p class="small muted">Stratégie : « ${esc(a.strategy)} »</p>` : ""}
+    <div class="row small" style="margin:10px 0"><span class="chip">alloué ${eur(a.allocated)}</span><span class="chip b">seuil ${eur(a.threshold)}</span><span class="chip">loyer ${eur(a.rent_now)}/j</span><span class="chip w">stress ${a.stress}</span>${a.kind === "prime" ? `<span class="chip v">${esc(a.rank_name)}</span>` : ""}<span class="chip">humeur : ${esc(a.mood || "—")}</span></div>
+    <div class="row small muted"><span>Gains réalisés <b class="${cls(a.realized)}">${eur(a.realized)}</b></span><span>Loyer payé ${eur(a.rent_paid)}</span>${a.brain_cost_eur ? `<span>Cerveau payé ${eur(a.brain_cost_eur)}</span>` : ""}</div>
+    ${a.last_thought ? `<div class="thought small" style="margin-top:12px">${esc(a.last_thought)}</div>` : ""}
+    ${a.memory.length ? `<p class="small muted" style="margin:12px 0 4px">Mémoire</p><ul class="small" style="margin:0;padding-left:18px">${a.memory.slice(-5).map(m => `<li>${esc(m)}</li>`).join("")}</ul>` : ""}
+    ${a.watchlist.length ? `<p class="small muted">Surveille : ${a.watchlist.map(esc).join(", ")}</p>` : ""}
+    ${a.positions.length ? `<div style="margin-top:10px">${positionsTable(a.positions)}</div>` : ""}
+  </div>`;
+}
+
+/* ------------------------------------------------------------------ journal */
+function vJournal() {
+  const d = S.d, kinds = { all: "Tout", thought: "Pensées", trade: "Ordres", mission: "Missions", rank: "Rangs", spawn: "Agents", message: "Messages", error: "Erreurs", death: "Morts" };
+  const evs = d.events.filter(e => S.filter === "all" || e.kind === S.filter).reverse();
+  const full = evs.map(e => e.kind === "thought"
+    ? `<div class="ev thought"><div class="tm">${tfmt(e.t)}</div><div><b>${esc(agentName(e.agent))}</b> <span class="chip w">${esc(e.data?.mood || "")}</span> <span class="chip">stress ${e.data?.stress ?? "?"}</span> <span class="chip c">${esc(e.data?.model || "")}</span><div class="thought small" style="margin-top:8px">${esc(e.text)}</div><div class="small muted" style="margin-top:6px">Décision : ${esc(e.data?.orders || "")}</div></div></div>`
+    : feed([e])).join("");
+  const tr = d.trades.slice().reverse();
+  return `<div class="grid g2"><div class="panel"><h3>Journal de bord</h3>
+    <div class="filters">${Object.entries(kinds).map(([k, v]) => `<button data-filter="${k}" class="${S.filter === k ? "on" : ""}">${v}</button>`).join("")}</div>
+    <div class="feed" style="max-height:75vh;overflow:auto">${full || `<div class="empty">Rien ici.</div>`}</div></div>
+    <div class="panel"><h3>Historique des ordres <span class="r small">${tr.length}</span></h3><div style="max-height:80vh;overflow:auto">
+    ${tr.length ? `<table><tr><th>Quand</th><th>Agent</th><th>Ordre</th><th>Montant</th><th>Prix</th><th>Résultat</th></tr>${tr.map(t => `<tr title="${esc(t.reason)}"><td>${tfmt(t.t)}</td><td>${esc(agentName(t.agent))}</td><td class="${t.side === "ACHAT" ? "up" : "down"}">${t.side} ${esc(t.symbol)}</td><td>${eur(t.eur)}</td><td>${price(t.price_eur)}</td><td class="${t.pnl == null ? "" : cls(t.pnl)}">${t.pnl == null ? "—" : eur(t.pnl)}</td></tr>`).join("")}</table>` : `<div class="empty">Aucun ordre.</div>`}</div></div></div>`;
+}
+
+/* ------------------------------------------------------------------ coffre */
+function vVault() {
+  const d = S.d, v = d.vault, p = prime(), u = d.api_usage;
+  const rentTotal = d.agents.reduce((s, a) => s + a.rent_paid, 0);
+  return `<div class="grid g2">
+    <div class="panel"><h3>Coffre ${S.mode === "paper" ? "(fictif)" : "(réel)"}</h3>
+      <div class="orb-eq" style="color:var(--vi);text-shadow:0 0 18px rgba(155,107,255,.5)">${eur(v.balance)}</div>
+      <p class="muted small">Le loyer payé par le bot s'accumule ici, ainsi que ce qui reste quand il meurt. Le bot ne peut pas y toucher.</p>
+      <div class="row" style="margin:16px 0">
+        <button class="btn primary" data-act="reinvest" ${p && v.balance > 0 ? "" : "disabled"}>↺ Réinvestir dans le bot</button>
+        <button class="btn" data-act="withdraw" ${v.balance > 0 ? "" : "disabled"}>⇩ Récupérer</button>
+      </div>
+      <div class="kpis" style="grid-template-columns:repeat(2,1fr)">
+        <div class="kpi"><div class="k">Déjà récupéré</div><div class="v">${eur(v.withdrawn)}</div></div>
+        <div class="kpi"><div class="k">Loyers versés (vivants)</div><div class="v">${eur(rentTotal)}</div></div>
+      </div>
+      ${S.mode === "live" ? `<div class="notice" style="margin-top:16px">En mode réel, l'argent du coffre reste physiquement sur ton compte broker : il est simplement <b>réservé</b>, et le bot ne peut plus l'utiliser. « Récupérer » le sort de la comptabilité de NOVA ; tu peux ensuite le retirer depuis ton broker.</div>` : ""}
+    </div>
+    <div class="panel"><h3>Coût du cerveau (API Claude)</h3>
+      <div class="kpis" style="grid-template-columns:repeat(2,1fr)">
+        <div class="kpi"><div class="k">Appels</div><div class="v">${u.calls}</div></div>
+        <div class="kpi"><div class="k">Coût estimé</div><div class="v">${nf(u.cost_usd, 3)} $</div><div class="s">${nf(u.input_tokens / 1000, 0)} k tokens entrée · ${nf(u.output_tokens / 1000, 0)} k sortie</div></div>
+      </div>
+      <p class="small muted">Estimation à partir des prix renseignés dans Connexions. Le montant exact est sur ta Console Anthropic.</p>
+    </div>
+  </div>
+  <div class="panel" style="margin-top:16px"><h3>Mouvements du coffre</h3>
+    ${v.history.length ? `<table><tr><th>Quand</th><th>Mouvement</th><th>Montant</th></tr>${v.history.slice(-60).reverse().map(x => `<tr><td>${tfmt(x.t)}</td><td class="t">${esc(x.type)}</td><td class="${cls(x.amount)}">${eur(x.amount)}</td></tr>`).join("")}</table>` : `<div class="empty">Les loyers arrivent en continu. Les réinvestissements, retraits et héritages apparaîtront ici.</div>`}
+  </div>`;
+}
+
+/* ------------------------------------------------------------------ cimetière */
+function vGrave() {
+  const d = S.d;
+  return `${d.lessons.length ? `<div class="panel" style="margin-bottom:16px"><h3>Leçons transmises aux générations suivantes</h3><ul>${d.lessons.slice().reverse().map(l => `<li style="margin:6px 0">${esc(l)}</li>`).join("")}</ul></div>` : ""}
+  <div class="grid g3">${d.cemetery.length ? d.cemetery.slice().reverse().map(g => `<div class="grave"><div class="cross">†</div><b>${esc(g.name)}</b>
+    <div class="small muted">${tfmt(g.born)} → ${tfmt(g.died)} · ${nf((g.died - g.born) / 86400, 1)} jours</div>
+    <q>${esc(g.last_words || "…")}</q>
+    <div class="small">Record ${eur(g.peak)} (né avec ${eur(g.allocated)}) · ${esc(g.rank)}</div>
+    <div class="small muted">${esc(g.cause)} · missions ${esc(g.missions)}</div></div>`).join("")
+    : `<div class="panel"><div class="empty">Personne n'est encore mort. Pourvu que ça dure.</div></div>`}</div>`;
+}
+
+/* ------------------------------------------------------------------ connexions */
+const BROKER_HELP = {
+  alpaca_paper: `Gratuit. Crée un compte sur <a href="https://alpaca.markets" target="_blank">alpaca.markets</a>, passe sur « Paper Trading » puis génère tes clés API. Actions US et crypto.`,
+  binance_testnet: `Gratuit. Connecte-toi sur <a href="https://testnet.binance.vision" target="_blank">testnet.binance.vision</a> puis génère une clé HMAC. Crypto uniquement, prix du testnet.`,
+  alpaca_live: `Compte réel Alpaca (vérifie l'éligibilité depuis la France). Utilise des clés <b>Live</b>.`,
+  binance_live: `Compte réel Binance. Crée une clé avec <b>Spot trading activé</b> et <b>retraits désactivés</b>, idéalement restreinte à ton adresse IP.`,
+};
+function vConnect() {
+  const c = S.d.config, b = S.d.brokers;
+  const inp = (path, v, type = "text", ph = "") => `<input data-path="${path}" type="${type}" value="${esc(v)}" placeholder="${esc(ph)}" autocomplete="off">`;
+  const sel = (path, opts, v) => `<select data-path="${path}">${opts.map(o => `<option value="${o}" ${o === v ? "selected" : ""}>${esc(b.labels[o])}</option>`).join("")}</select>`;
+  return `<div class="stack">
+  <div class="panel"><h3>Cerveau — API Claude</h3>
+    <div class="form-grid">
+      <div class="field"><label>Clé API Anthropic</label>${inp("claude.api_key", c.claude.api_key, "password", "sk-ant-...")}<span class="hint">À créer sur <a href="https://console.anthropic.com" target="_blank">console.anthropic.com</a> (crédits prépayés, séparés de l'abonnement Claude).</span></div>
+      <div class="field"><label>Cerveau de base</label>${inp("claude.models.base", c.claude.models.base)}</div>
+      <div class="field"><label>Cerveau amélioré (rang Trader)</label>${inp("claude.models.upgrade1", c.claude.models.upgrade1)}</div>
+      <div class="field"><label>Cerveau supérieur (rang Architecte)</label>${inp("claude.models.upgrade2", c.claude.models.upgrade2)}</div>
+    </div>
+    <div class="row" style="margin-top:14px;gap:22px">
+      <label class="toggle"><input type="checkbox" data-path="claude.brain_upgrade_reward" ${c.claude.brain_upgrade_reward ? "checked" : ""}> Récompense : cerveau plus puissant en montant de rang</label>
+      <label class="toggle"><input type="checkbox" data-path="claude.bot_pays_brain" ${c.claude.bot_pays_brain ? "checked" : ""}> Le bot paie lui-même son cerveau (coût API déduit de son capital)</label>
+    </div>
+    <details style="margin-top:12px"><summary class="small muted">Prix utilisés pour estimer le coût ($ par million de tokens, à vérifier sur la page tarifs d'Anthropic)</summary>
+      <div class="form-grid" style="margin-top:10px">${Object.entries(c.claude.pricing).map(([m, p]) => `<div class="field"><label>${esc(m)} (entrée / sortie)</label><div class="row" style="flex-wrap:nowrap"><input type="number" step="0.01" data-path="claude.pricing.${m}.0" value="${p[0]}"><input type="number" step="0.01" data-path="claude.pricing.${m}.1" value="${p[1]}"></div></div>`).join("")}</div>
+    </details>
+    <div class="row" style="margin-top:14px"><button class="btn" data-test="claude">Tester Claude</button></div>
+  </div>
+  <div class="panel"><h3>Brokers</h3>
+    <div class="form-grid" style="margin-bottom:16px">
+      <div class="field"><label>Broker du monde SIMULATION</label>${sel("worlds.paper.broker", b.paper, c.worlds.paper.broker)}</div>
+      <div class="field"><label>Broker du monde RÉEL</label>${sel("worlds.live.broker", b.live, c.worlds.live.broker)}</div>
+    </div>
+    <div class="grid g2">${["alpaca_paper", "binance_testnet", "alpaca_live", "binance_live"].map(k => `<div class="conn">
+      <div class="spread"><h4>${esc(b.labels[k])}</h4><span class="chip ${k.endsWith("live") ? "b" : "g"}">${k.endsWith("live") ? "argent réel" : "fictif"}</span></div>
+      <p class="small muted">${BROKER_HELP[k]}</p>
+      <div class="form-grid"><div class="field"><label>Clé API</label>${inp(`brokers.${k}.key`, c.brokers[k].key, "password")}</div>
+      <div class="field"><label>Secret</label>${inp(`brokers.${k}.secret`, c.brokers[k].secret, "password")}</div></div>
+      <div class="row" style="margin-top:10px"><button class="btn" data-test="${k}">Tester la connexion</button></div></div>`).join("")}</div>
+    <div class="conn" style="margin-top:16px"><h4>Simulateur interne</h4><p class="small muted">Aucune clé nécessaire. Il utilise les vrais prix du marché (Binance public pour la crypto, Yahoo Finance pour les actions) et simule les frais et le glissement. C'est le meilleur point de départ.</p>
+      <div class="row"><button class="btn" data-test="sim">Tester</button><button class="btn" data-test="market">Tester les données de marché</button></div></div>
+  </div>
+  <div class="row"><button class="btn primary" data-save="1">Enregistrer les connexions</button><span class="small muted">Tout est stocké uniquement sur ton ordinateur (dossier data/).</span></div>
+  </div>`;
+}
+
+/* ------------------------------------------------------------------ réglages */
+const RULES = [
+  ["initial_capital", "Capital de naissance (€)", "Montant par défaut d'une nouvelle génération."],
+  ["death_threshold", "Seuil de mort (€)", "En dessous, le bot meurt."],
+  ["rent_per_day", "Loyer par jour (€)", "Prélevé en continu et versé dans le coffre."],
+  ["tick_minutes", "Réflexion toutes les (min)", "Chaque réveil = 1 appel à Claude par agent."],
+  ["max_position_pct", "Position max par actif (%)", "Avant le bonus de rang."],
+  ["max_order_eur", "Ordre max (€)", "Garde-fou par ordre."],
+  ["max_daily_loss_pct", "Perte journalière max (%)", "Au-delà, le bot est mis en pause."],
+  ["max_agents", "Sous-agents max", ""],
+  ["agent_rent_ratio", "Ratio de loyer des sous-agents", "Loyer agent = loyer × ratio × part du capital."],
+  ["universe_size", "Cryptos dans le radar", "Les plus échangées sur Binance."],
+  ["sim_fee_pct", "Frais simulés (%)", "Simulateur interne uniquement."],
+  ["sim_slippage_pct", "Glissement simulé (%)", "Simulateur interne uniquement."],
+];
+function vSettings() {
+  const c = S.d.config, r = c.worlds[S.mode].rules, live = S.mode === "live";
+  return `<div class="stack">
+  <div class="panel"><h3>Règles du monde ${live ? "RÉEL" : "SIMULATION"} <span class="r small muted">change de monde en haut pour régler l'autre</span></h3>
+    <div class="form-grid">${RULES.map(([k, l, h]) => `<div class="field"><label>${l}</label><input type="number" step="any" data-path="worlds.${S.mode}.rules.${k}" value="${r[k]}"><span class="hint">${h}</span></div>`).join("")}</div>
+    <div class="row" style="margin-top:14px;gap:22px">
+      <label class="toggle"><input type="checkbox" data-path="worlds.${S.mode}.rules.allow_crypto" ${r.allow_crypto ? "checked" : ""}> Crypto autorisée</label>
+      <label class="toggle"><input type="checkbox" data-path="worlds.${S.mode}.rules.allow_stocks" ${r.allow_stocks ? "checked" : ""}> Actions US autorisées</label>
+      ${live ? "" : `<label class="toggle"><input type="checkbox" data-path="market.offline_demo" ${c.market.offline_demo ? "checked" : ""}> Démo hors-ligne (marché synthétique accéléré, sans IA ni coût)</label>`}
+    </div>
+    <p class="small muted">Le seuil et le loyer s'appliquent aux nouvelles générations. Les limites d'ordre, la fréquence et la perte max s'appliquent tout de suite.</p>
+    <div class="row" style="margin-top:12px"><button class="btn primary" data-save="1">Enregistrer</button></div>
+  </div>
+  ${live ? `<div class="panel ${c.worlds.live.armed ? "danger" : ""}"><h3>Armement du mode réel</h3>
+    <div class="notice red"><b>Ici, le bot passe de vrais ordres avec ton argent.</b> Un bot autonome peut tout perdre rapidement, surtout sur les memecoins. N'alloue que ce que tu acceptes de perdre. Vérifie d'abord qu'il survit plusieurs semaines en simulation. Utilise des clés sans droit de retrait.</div>
+    <p>Statut : <b style="color:${c.worlds.live.armed ? "var(--bad)" : "var(--warn)"}">${c.worlds.live.armed ? "ARMÉ" : "désarmé"}</b></p>
+    ${c.worlds.live.armed ? `<button class="btn" data-act="disarm">Désarmer (met le bot en pause)</button>` : `<div class="field" style="max-width:420px"><label>Pour armer, tape : <b>${esc(S.d.arm_phrase)}</b></label><input id="arm-phrase"></div><div class="row" style="margin-top:10px"><button class="btn danger" data-act="arm">Armer le mode réel</button></div>`}
+  </div>` : `<div class="panel"><h3>Zone de danger</h3><p class="small muted">Efface tout le monde Simulation (bots, coffre, historique, cimetière). Les connexions sont conservées.</p><button class="btn danger" data-act="reset">Réinitialiser la simulation</button></div>`}
+  </div>`;
+}
+
+/* ------------------------------------------------------------------ formulaires */
+function setPath(obj, path, val) {
+  const ks = path.split("."); let o = obj;
+  ks.slice(0, -1).forEach((k, i) => { const nk = ks[i + 1]; o[k] = o[k] ?? (/^\d+$/.test(nk) ? [] : {}); o = o[k]; });
+  o[ks[ks.length - 1]] = val;
+}
+function bindForms() { }
+async function saveForm() {
+  const patch = {};
+  document.querySelectorAll("[data-path]").forEach(el => {
+    let v = el.type === "checkbox" ? el.checked : el.value;
+    if (el.type === "number") v = parseFloat(v);
+    if (el.type === "number" && isNaN(v)) return;
+    setPath(patch, el.dataset.path, v);
+  });
+  const r = await api("/api/config", patch);
+  r.ok ? toast(r.msg) : toast(r.error, "err");
+  S.formKey = ""; await poll();
+}
+
+/* ------------------------------------------------------------------ évènements */
+document.addEventListener("click", async e => {
+  const t = e.target.closest("[data-mode],[data-tab],[data-act],[data-test],[data-save],[data-filter],[data-range]");
+  if (!t) return;
+  if (t.dataset.mode) { S.mode = t.dataset.mode; localStorage.setItem("nova.mode", S.mode); S.formKey = ""; S.d = null; $("#main").innerHTML = ""; return poll(); }
+  if (t.dataset.tab) { S.tab = t.dataset.tab; S.formKey = ""; window.scrollTo(0, 0); return render(); }
+  if (t.dataset.filter) { S.filter = t.dataset.filter; return render(); }
+  if (t.dataset.range) { S.range = t.dataset.range; return render(); }
+  if (t.dataset.save) return saveForm();
+  if (t.dataset.test) {
+    t.disabled = true; const old = t.textContent; t.textContent = "Test en cours…";
+    if (S.tab === "connect") await saveForm();
+    const r = await api("/api/test", { target: t.dataset.test });
+    r.ok ? toast(r.msg) : toast(r.error, "err"); t.disabled = false; t.textContent = old; return;
+  }
+  const a = t.dataset.act, live = S.mode === "live";
+  if (a === "start" || a === "pause" || a === "tick") return act(a);
+  if (a === "panic") { if (await ask({ title: "Tout vendre ?", text: "Toutes les positions de tous les agents sont vendues au prix du marché, puis le bot est mis en pause.", input: false, confirm: "Tout vendre", danger: true })) act("panic"); return; }
+  if (a === "fund") {
+    const v = await ask({ title: live ? "Allouer de l'argent réel" : "Donner des fonds fictifs", text: live ? "L'argent doit déjà être déposé sur ton compte broker. NOVA vérifie le solde avant d'accepter." : "Le bot reçoit ce montant en argent fictif. Ça ne compte pas comme un gain (aucun XP).", value: "10" });
+    if (v) act("fund", { amount: parseFloat(v) }); return;
+  }
+  if (a === "reinvest") { const v = await ask({ title: "Réinvestir le coffre", text: "Le montant repart dans le cash du bot.", value: Math.floor(S.d.vault.balance * 100) / 100 }); if (v) act("reinvest", { amount: parseFloat(v) }); return; }
+  if (a === "withdraw") { const v = await ask({ title: "Récupérer du coffre", text: live ? "Le montant sort de la comptabilité de NOVA. Retire-le ensuite depuis ton broker." : "Le montant sort du coffre fictif.", value: Math.floor(S.d.vault.balance * 100) / 100 }); if (v) act("withdraw", { amount: parseFloat(v) }); return; }
+  if (a === "newgen") {
+    const src = t.dataset.src, r = S.d.config.worlds[S.mode].rules;
+    const v = await ask({ title: "Donner la vie", text: src === "vault" ? "Le capital est pris dans le coffre." : live ? "Argent réel : il doit déjà être disponible sur ton compte broker." : "Capital fictif de départ.", value: src === "vault" ? Math.floor(S.d.vault.balance * 100) / 100 : r.initial_capital, confirm: "Naissance" });
+    if (v) act("newgen", { amount: parseFloat(v), source: src }); return;
+  }
+  if (a === "reset") { if (await ask({ title: "Réinitialiser la simulation ?", text: "Tout l'historique du monde Simulation sera effacé.", input: false, confirm: "Tout effacer", danger: true })) { await act("reset"); } return; }
+  if (a === "arm") { await act("arm", { phrase: $("#arm-phrase").value }); S.formKey = ""; return render(); }
+  if (a === "disarm") { await act("disarm"); S.formKey = ""; return render(); }
+});
+window.addEventListener("resize", () => { const cv = $("#chart"); if (cv) drawChart(cv); });
+poll();
