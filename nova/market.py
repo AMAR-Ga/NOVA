@@ -54,9 +54,13 @@ class Market:
         self.offline = None
 
     # ---------------------------------------------------------------- public
-    def snapshot(self, rules, extra=None, offline=False):
-        """extra : {symbole: 'crypto'|'stock'} pour les actifs détenus ou surveillés."""
+    def snapshot(self, rules, extra=None, offline=False, allowed=None):
+        """extra : {symbole: 'crypto'|'stock'|'auto'} pour les actifs détenus ou surveillés.
+        allowed : {"crypto": set|None, "stock": set|None} — actifs négociables chez le broker
+        (None = pas de filtre). Les positions déjà détenues restent toujours visibles."""
         extra = extra or {}
+        allowed = allowed or {}
+        held = {s for s, t in extra.items() if t in ("crypto", "stock")}
         if offline:
             return self._offline_snapshot(rules, extra)
         snap = {"ts": time.time(), "assets": {}, "errors": [], "stocks_open": us_market_open(), "offline": False}
@@ -70,16 +74,19 @@ class Market:
         unresolved = [s for s, t in extra.items() if t == "auto"]
         if rules.get("allow_crypto", True):
             self._crypto(snap, rules, [s for s, t in extra.items() if t in ("crypto", "auto")], usd,
-                         quiet=set(unresolved))
+                         quiet=set(unresolved), allowed=allowed.get("crypto"), held=held)
         if rules.get("allow_stocks", True):
             autos = [s for s in unresolved if s not in snap["assets"]]
             syms = list(dict.fromkeys(DEFAULT_STOCKS + [s for s, t in extra.items() if t == "stock"] + autos))
+            ok_stocks = allowed.get("stock")
+            if ok_stocks is not None:
+                syms = [s for s in syms if s in ok_stocks or s in held]
             for s in syms:
                 self._stock(snap, s, usd, quiet=s in autos)
         return snap
 
     # ---------------------------------------------------------------- crypto
-    def _crypto(self, snap, rules, extra_syms, usd, quiet=()):
+    def _crypto(self, snap, rules, extra_syms, usd, quiet=(), allowed=None, held=()):
         try:
             tickers = net.request("GET", "https://api.binance.com/api/v3/ticker/24hr", timeout=30)
         except Exception as e:
@@ -94,6 +101,12 @@ class Market:
             if base in STABLES or base.endswith(("UP", "DOWN", "BULL", "BEAR")) or float(t.get("lastPrice", 0)) <= 0:
                 continue
             rows[base] = t
+        if allowed is not None:
+            for s in extra_syms:
+                if s not in allowed and s not in held and s in rows and s not in quiet:
+                    snap["errors"].append(f"{s} n'est pas proposé par ton broker")
+            extra_syms = [s for s in extra_syms if s in allowed or s in held]
+            rows = {b: t for b, t in rows.items() if b in allowed or b in held}
         top = sorted(rows, key=lambda b: float(rows[b]["quoteVolume"]), reverse=True)[: int(rules.get("universe_size", 25))]
         for base in list(dict.fromkeys(top + [s for s in extra_syms if s in rows])):
             t = rows[base]

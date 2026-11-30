@@ -27,6 +27,21 @@ class BrokerError(Exception):
     pass
 
 
+_TRADABLE_CACHE = {}  # nom du broker -> (horodatage, {"crypto": set|None, "stock": set|None})
+TRADABLE_TTL = 6 * 3600
+
+
+def cached_tradable(broker):
+    """Actifs réellement négociables chez ce broker (mis en cache 6 h).
+    None = pas de restriction connue ; set() = aucun actif de ce type."""
+    c = _TRADABLE_CACHE.get(broker.name)
+    if c and time.time() - c[0] < TRADABLE_TTL:
+        return c[1]
+    res = broker.tradable()
+    _TRADABLE_CACHE[broker.name] = (time.time(), res)
+    return res
+
+
 class SimBroker:
     name = "sim"
     supports = {"crypto", "stock"}
@@ -44,6 +59,9 @@ class SimBroker:
         px = price_eur * (1 - self.slip)
         gross = qty * px
         return {"qty": qty, "price_eur": px, "fee_eur": gross * self.fee, "ref": "sim"}
+
+    def tradable(self):
+        return {"crypto": None, "stock": None}
 
     def test(self):
         return True, "Simulateur prêt : prix réels du marché, exécution fictive avec frais et glissement."
@@ -108,6 +126,12 @@ class AlpacaBroker:
     def cash_eur(self, eurusd):
         a = self._req("GET", "/v2/account")
         return float(a.get("cash", 0)) / eurusd
+
+    def tradable(self):
+        assets = self._req("GET", "/v2/assets", params={"asset_class": "crypto", "status": "active"})
+        crypto = {a["symbol"].split("/")[0] for a in assets
+                  if a.get("tradable") and a.get("symbol", "").endswith("/USD")}
+        return {"crypto": crypto, "stock": None}  # actions US : quasiment toutes négociables
 
 
 class BinanceBroker:
@@ -174,6 +198,15 @@ class BinanceBroker:
         a = self._signed("GET", "/api/v3/account", {})
         bal = {b["asset"]: float(b["free"]) for b in a.get("balances", []) if float(b["free"]) > 0}
         return True, f"Connecté à {self.name} — USDT disponible : {bal.get('USDT', 0):.2f}, autorisé à trader : {a.get('canTrade')}"
+
+    def tradable(self):
+        try:
+            info = net.request("GET", self.base + "/api/v3/exchangeInfo", params={"permissions": "SPOT"}, timeout=40)
+        except net.HttpError as e:
+            raise BrokerError(f"Binance : {e}")
+        crypto = {x["baseAsset"] for x in info.get("symbols", [])
+                  if x.get("quoteAsset") == "USDT" and x.get("status") == "TRADING"}
+        return {"crypto": crypto, "stock": set()}
 
     def cash_eur(self, eurusd):
         a = self._signed("GET", "/api/v3/account", {})

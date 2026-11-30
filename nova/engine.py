@@ -7,7 +7,7 @@ import time
 import traceback
 
 from . import brain as brainmod
-from .brokers import BrokerError, make_broker, PAPER_BROKERS, LIVE_BROKERS
+from .brokers import BrokerError, cached_tradable, make_broker, PAPER_BROKERS, LIVE_BROKERS
 from .config import load_state, save_state
 from .market import Market
 
@@ -360,7 +360,24 @@ class Engine:
             self.pause(mode, "Le mode réel a été désarmé.")
             return
 
-        # ---- 1. marché
+        # ---- 1. broker et actifs négociables
+        try:
+            broker = self._broker(mode, cfg)
+        except Exception as e:
+            broker = None
+            with self.lock:
+                self.event(w, "error", f"Broker indisponible, aucun ordre possible : {e}")
+        allowed = None
+        if broker and not demo:
+            try:
+                allowed = cached_tradable(broker)
+            except Exception as e:
+                with self.lock:
+                    if w.get("tradable_error") != str(e)[:80]:
+                        self.event(w, "error", f"Liste des actifs du broker indisponible, radar non filtré : {e}")
+                    w["tradable_error"] = str(e)[:80]
+
+        # ---- 2. marché
         self.busy[mode] = "Lecture du marché…"
         extra = {}
         for a in self.alive_agents(w):
@@ -368,7 +385,8 @@ class Engine:
                 extra[s] = p["type"]
             for s in a.get("watchlist", []):
                 extra.setdefault(s, "auto")
-        snap = self.market.snapshot(rules, extra, offline=demo)
+        snap = self.market.snapshot(rules, extra, offline=demo, allowed=allowed)
+        snap["broker"] = broker.name if broker else None
         self.snaps[mode] = snap
         with self.lock:
             if snap["errors"] and snap["errors"] != w.get("last_errors"):
@@ -377,14 +395,7 @@ class Engine:
         if not snap["assets"]:
             return
 
-        try:
-            broker = self._broker(mode, cfg)
-        except Exception as e:
-            broker = None
-            with self.lock:
-                self.event(w, "error", f"Broker indisponible, aucun ordre possible : {e}")
-
-        # ---- 2. temps, loyer, valorisation, XP, missions
+        # ---- 3. temps, loyer, valorisation, XP, missions
         now_real = time.time()
         with self.lock:
             if demo:
@@ -622,7 +633,8 @@ class Engine:
             for t in mine:
                 L.append(f"  {t['side']} {t['symbol']} {t['eur']:.2f} € @ {fmt_price(t['price_eur'])}"
                          + (f" (résultat {t['pnl']:+.2f} €)" if t.get("pnl") is not None else ""))
-        L.append("MARCHÉ (prix en €, variations en %, volatilité = écart-type horaire sur 24 h) :")
+        L.append("MARCHÉ (uniquement des actifs négociables chez ton broker ; prix en €, variations en %, "
+                 "volatilité = écart-type horaire sur 24 h) :")
         L.append("  symbole | type | prix | 1h | 24h | 7j | volat | volume 24h (M$)")
         for s, x in sorted(snap["assets"].items(), key=lambda kv: (kv[1]["type"], -kv[1]["volume_m"])):
             L.append(f"  {s} | {x['type']} | {fmt_price(x['price_eur'])} | {x['ch1h']:+.2f} | {x['ch24h']:+.2f} | {x['ch7d']:+.2f} | "
