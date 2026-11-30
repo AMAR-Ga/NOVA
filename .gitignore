@@ -1,0 +1,4 @@
+# Clés API et état du bot : ne jamais publier
+data/
+__pycache__/
+*.pyc
