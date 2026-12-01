@@ -32,15 +32,16 @@ Les deux mondes sont totalement séparés : chacun a son bot, son coffre, son hi
 - **Binance Testnet** (gratuit) : crypto, argent fictif. https://testnet.binance.vision
 - **Réel** : Alpaca Live ou Binance. Crée des clés **sans droit de retrait** et, si possible, limitées à ton adresse IP.
 
-Les clés sont stockées uniquement sur ton ordinateur, dans `data/config.json`. Ce dossier est exclu de Git par le `.gitignore` : ne le publie jamais.
+Les clés et l'état du bot sont stockés uniquement sur ton ordinateur, dans **`Documents/NOVA-data`** (ou le dossier indiqué par la variable d'environnement `NOVA_DATA`). Ce dossier est séparé du programme : tu peux retélécharger ou mettre à jour NOVA sans rien perdre. Au premier lancement, un ancien dossier `data/` placé à côté du programme y est copié automatiquement. Ne publie jamais ce dossier.
 
 ## Les règles du jeu
 
 - **Mort** : si la valeur du bot (cash + positions) passe sous le seuil (30 € par défaut), il meurt. Ses positions sont vendues, ce qui reste va au coffre, et il laisse ses derniers mots et une leçon à la génération suivante.
 - **Loyer** : 0,50 €/jour par défaut, prélevé en continu et versé dans le **coffre**. Depuis le coffre, tu peux réinvestir l'argent dans le bot, le récupérer ou financer une nouvelle génération.
-- **Stress** (0-100) : il dépend de la distance à la mort, des jours de survie restants, de la pression de la mission et de la chute depuis le record. Le bot le voit, l'interface aussi (vitesse du cœur, couleur du noyau).
-- **XP et rangs** : +20 XP par euro gagné au-dessus de son record, missions réussies ou ratées. Larve → Survivant → Trader → Stratège → Architecte → Légende.
-- **Missions** : un objectif avec une deadline (par exemple « +6 % en 3 jours »). En cas de réussite : +150 XP et 24 h sans loyer. En cas d'échec : −75 XP et loyer ×1,5 pendant 48 h.
+- **Pressions** : le stress (0-100) additionne huit pressions, chacune visible dans l'interface et dans le contexte du bot : la mort, le loyer, le palier en cours, le **cash dormant** (exposition sous 80 %, avec perte d'XP chaque heure), la **diversification** (moins de 3 positions), le **retard sur le BTC** depuis sa naissance, la **faim** (temps sans nouveau record) et la chute depuis le record.
+- **XP et rangs** : +20 XP par euro gagné au-dessus de son record, paliers franchis ou ratés, XP perdus quand le cash dort. Larve → Survivant → Trader → Stratège → Architecte → Légende.
+- **Paliers** : une échelle d'objectifs (+5 %, +10 %, +20 %… jusqu'à ×10 le capital de naissance), chacun avec une deadline. Palier franchi : +100 XP (plus 50 par niveau), 24 h sans loyer et un trophée. Raté : −75 XP, loyer ×1,5 pendant 48 h, nouvelle tentative.
+- **Réflexes TP/SL** : chaque achat a une prise de profit et un stop-loss. Ils sont vérifiés toutes les minutes **sans appeler Claude** ; quand un réflexe vend, le bot se réveille dans les 2 minutes pour réinvestir.
 - **Sous-agents** : à partir du rang Stratège, le bot peut créer jusqu'à 3 agents spécialisés, chacun avec une partie de son capital, son propre seuil de mort et son propre loyer. Il peut les rappeler.
 - **Récompense « cerveau »** : en montant de rang, le bot passe à un modèle Claude plus puissant (désactivable).
 - **Option « le bot paie son cerveau »** : le coût de chaque appel API est déduit de son capital.
@@ -71,5 +72,5 @@ nova/market.py       données de marché (Binance, Yahoo) et marché de démo
 nova/brokers.py      simulateur, Alpaca, Binance
 nova/server.py       serveur web local + API JSON
 web/                 interface (HTML/CSS/JS sans dépendance)
-data/                config et état (créé au premier lancement, privé)
+Documents/NOVA-data  config et état (hors du dossier du programme, privé)
 ```

@@ -70,6 +70,19 @@ class Engine:
             self.state["worlds"][m] = base
         for m in ("paper", "live"):
             threading.Thread(target=self._loop, args=(m,), daemon=True).start()
+            threading.Thread(target=self._reflex_loop, args=(m,), daemon=True).start()
+
+    def _reflex_loop(self, mode):
+        while True:
+            try:
+                secs = max(15, int(self.cfg.get()["worlds"][mode]["rules"].get("reflex_seconds", 60)))
+            except Exception:
+                secs = 60
+            time.sleep(secs)
+            try:
+                self.reflex_check(mode)
+            except Exception:
+                traceback.print_exc()
 
     # ================================================================ utilitaires
     def save(self):
@@ -118,21 +131,70 @@ class Engine:
             return 0.0
         return a["rent_base"] * r
 
-    def stress(self, w, a, eq):
+    PRESSURES = [  # (clé, libellé, poids)
+        ("survie", "Mort", 0.28), ("loyer", "Loyer", 0.07), ("palier", "Palier", 0.15),
+        ("cash", "Cash dormant", 0.15), ("diversif", "Diversification", 0.08),
+        ("btc", "Retard sur le BTC", 0.12), ("faim", "Faim de record", 0.10), ("chute", "Chute", 0.05),
+    ]
+
+    def exposure_pct(self, a, eq):
+        return max(0.0, min(100.0, (eq - max(0.0, a["cash_eur"])) / max(eq, 1e-9) * 100))
+
+    def btc_perf(self, w, a):
+        """(perf du bot, perf du BTC) en % depuis la naissance, ou (perf, None) si pas de référence."""
+        eq = self.equity(a)
+        mine = (eq / max(1e-9, a["allocated"]) - 1) * 100
+        ref, now = a.get("btc_ref"), w.get("btc_eur")
+        return mine, ((now / ref - 1) * 100 if ref and now else None)
+
+    def stress(self, w, a, eq, rules=None):
+        rules = rules or self.rules(w["mode"])
         margin = eq - a["threshold"]
         span = max(1e-6, a["allocated"] - a["threshold"])
-        s1 = min(1, max(0, 1 - margin / span))
+        p = {}
+        p["survie"] = min(1, max(0, 1 - margin / span))
         rent = self.rent_rate(w, a) or a["rent_base"]
         runway = margin / rent if rent > 0 else 999
-        s2 = min(1, max(0, 1 - runway / 45))
-        s3 = 0.0
+        p["loyer"] = min(1, max(0, 1 - runway / 45))
+        p["palier"] = 0.0
         m = a.get("mission")
         if m and m.get("status") == "active":
             frac_t = min(1, max(0, (w["clock"] - m["start"]) / max(1, m["deadline"] - m["start"])))
             prog = min(1, max(0, (eq - m["start_equity"]) / max(1e-6, m["target"] - m["start_equity"])))
-            s3 = frac_t * (1 - prog)
-        dd = min(1, max(0, (a["peak"] - eq) / max(1e-6, a["peak"]) * 4))
-        return int(round(100 * min(1, 0.5 * s1 + 0.2 * s2 + 0.15 * s3 + 0.15 * dd + (0.35 if margin < span * 0.15 else 0))))
+            p["palier"] = min(1, 0.35 + 0.65 * frac_t) * (1 - prog)
+        target = max(1, rules.get("target_exposure_pct", 80))
+        p["cash"] = min(1, max(0, (target - self.exposure_pct(a, eq)) / target))
+        tp = max(1, int(rules.get("target_positions", 3)))
+        p["diversif"] = min(1, max(0, (tp - len(a["positions"])) / tp))
+        mine, btc = self.btc_perf(w, a)
+        p["btc"] = 0.0 if btc is None else min(1, max(0, (btc - mine) / 5))
+        p["faim"] = min(1, max(0, (w["clock"] - a.get("last_record", a["born"])) / (2 * DAY)))
+        p["chute"] = min(1, max(0, (a["peak"] - eq) / max(1e-6, a["peak"]) * 4))
+        a["pressures"] = {k: round(v, 3) for k, v in p.items()}
+        total = sum(p[k] * wgt for k, _, wgt in self.PRESSURES) + (0.35 if margin < span * 0.15 else 0)
+        return int(round(100 * min(1, total)))
+
+    @staticmethod
+    def trade_stats(w, agent_id=None):
+        closed = [t for t in w["trades"] if t["side"] == "VENTE" and t.get("pnl") is not None
+                  and (agent_id is None or t["agent"] == agent_id)]
+        wins = [t for t in closed if t["pnl"] > 0]
+        streak, kind = 0, None
+        for t in reversed(closed):
+            k = t["pnl"] > 0
+            if kind is None:
+                kind = k
+            if k != kind:
+                break
+            streak += 1
+        best = max(closed, key=lambda t: t["pnl"], default=None)
+        worst = min(closed, key=lambda t: t["pnl"], default=None)
+        return {"closed": len(closed), "wins": len(wins), "losses": len(closed) - len(wins),
+                "win_rate": len(wins) / len(closed) * 100 if closed else None,
+                "streak": streak, "streak_win": bool(kind) if kind is not None else None,
+                "best": {"symbol": best["symbol"], "pnl": best["pnl"]} if best else None,
+                "worst": {"symbol": worst["symbol"], "pnl": worst["pnl"]} if worst else None,
+                "pnl": sum(t["pnl"] for t in closed)}
 
     def max_pos_pct(self, rules, a):
         bonus = RANKS[a["rank"]]["pos_bonus"] if a["kind"] == "prime" else 0
@@ -180,7 +242,8 @@ class Engine:
                 "mission": None, "missions_won": 0, "missions_lost": 0, "memory": [], "watchlist": [],
                 "mood": "naissant", "last_thought": "", "stress": 0, "realized": 0.0, "rent_paid": 0.0,
                 "brain_cost_eur": 0.0, "fine_until": 0, "fine_mult": 1.0, "immune_until": 0, "last_order_errors": [],
-                "next_child": 1}
+                "next_child": 1, "pressures": {}, "last_record": w["clock"], "btc_ref": w.get("btc_eur"),
+                "paliers_won": 0, "trophies": [], "idle_xp_lost": 0.0}
 
     def _check_live_funds(self, mode, extra):
         cfg = self.cfg.get()
@@ -405,8 +468,13 @@ class Engine:
                 elapsed = min(now_real - last, rules["tick_minutes"] * 60 * 2)
             w["clock"] += elapsed
             w["tick_count"] += 1
+            if "BTC" in snap["assets"]:
+                w["btc_eur"] = snap["assets"]["BTC"]["price_eur"]
             dying = []
             for a in self.alive_agents(w):
+                if not a.get("btc_ref") and w.get("btc_eur"):
+                    a["btc_ref"] = w["btc_eur"]
+                a.setdefault("last_record", a["born"])
                 for s, p in a["positions"].items():
                     if s in snap["assets"]:
                         p["last_price_eur"] = snap["assets"][s]["price_eur"]
@@ -422,6 +490,8 @@ class Engine:
                 if eq > a["peak"]:
                     gain = eq - a["peak"]
                     a["peak"] = eq
+                    if gain > 0.005 * eq:
+                        a["last_record"] = w["clock"]
                     if a["kind"] == "prime":
                         self._add_xp(w, a, gain * XP_PER_EUR)
                     else:
@@ -429,8 +499,14 @@ class Engine:
                         if p and p["alive"]:
                             self._add_xp(w, p, gain * XP_PER_EUR * 0.25)
                 if a["kind"] == "prime":
-                    self._missions(w, a, eq)
-                a["stress"] = self.stress(w, a, eq)
+                    self._missions(w, a, eq, rules)
+                    # pression « cash dormant » : l'XP fond tant que l'argent ne travaille pas
+                    if self.exposure_pct(a, eq) < rules.get("target_exposure_pct", 80) - 20:
+                        lost = rules.get("idle_xp_penalty_per_hour", 2) * elapsed / 3600
+                        if lost > 0 and a["xp"] > 0:
+                            a["idle_xp_lost"] = a.get("idle_xp_lost", 0) + min(lost, a["xp"])
+                            self._add_xp(w, a, -lost)
+                a["stress"] = self.stress(w, a, eq, rules)
             # journée et perte max
             day = dt.datetime.fromtimestamp(w["clock"]).strftime("%Y-%m-%d")
             tot = self.total_equity(w)
@@ -458,13 +534,21 @@ class Engine:
                 part = min(1.0, (-a["cash_eur"] * 1.3 + 1) / max(val, 1e-9))
                 self._sell(w, a, biggest, part, broker, snap, "Vente forcée : le loyer a vidé mon cash", rules)
 
-        # ---- 4. décisions
+        # ---- 4. réflexes TP/SL avec les prix du cycle
+        if broker:
+            prices = {s: x["price_eur"] for s, x in snap["assets"].items()}
+            self._reflexes(w, broker, snap, prices, rules)
+
+        # ---- 5. décisions
         for a in list(self.alive_agents(w)):
             if not a["alive"]:
                 continue
             self.busy[mode] = f"{a['name']} réfléchit…"
             self._decide(mode, w, a, snap, broker, cfg, demo)
 
+        with self.lock:
+            for a in self.alive_agents(w):
+                a["stress"] = self.stress(w, a, self.equity(a, snap), rules)
         self._record(w)
 
     def _record(self, w):
@@ -488,33 +572,111 @@ class Engine:
                 perks.append("peut créer des sous-agents")
             self.event(w, "rank", f"PROMOTION ! {a['name']} devient « {r['name']} » ({', '.join(perks)}).", a["id"])
 
-    def _missions(self, w, a, eq):
+    @staticmethod
+    def palier_steps(rules):
+        try:
+            steps = [float(x) for x in str(rules.get("palier_steps", "")).split(",") if x.strip()]
+        except ValueError:
+            steps = []
+        return steps or [5, 10, 20, 35, 50, 75, 100, 150, 200, 300, 500, 900]
+
+    def _missions(self, w, a, eq, rules):
+        steps = self.palier_steps(rules)
         m = a.get("mission")
         if m and m["status"] == "active":
             if eq >= m["target"]:
                 m["status"] = "won"
-                a["missions_won"] += 1
-                a["immune_until"] = w["clock"] + DAY
-                self._add_xp(w, a, MISSION_XP_WIN)
-                self.event(w, "mission", f"MISSION RÉUSSIE : {m['label']}. +{MISSION_XP_WIN} XP et 24 h sans loyer.", a["id"])
                 m["ended"] = w["clock"]
+                a["missions_won"] += 1
+                a["paliers_won"] = a.get("paliers_won", 0) + 1
+                a["palier_idx"] = m.get("idx", 0) + 1
+                a["immune_until"] = w["clock"] + DAY
+                xp = 100 + 50 * m.get("idx", 0)
+                self._add_xp(w, a, xp)
+                a.setdefault("trophies", []).append({"t": w["clock"], "label": m["label"]})
+                self.event(w, "mission", f"PALIER FRANCHI : {m['label']} ! +{xp:.0f} XP, 24 h sans loyer et un trophée.", a["id"])
             elif w["clock"] >= m["deadline"]:
                 m["status"] = "lost"
+                m["ended"] = w["clock"]
                 a["missions_lost"] += 1
                 a["fine_until"] = w["clock"] + 2 * DAY
                 a["fine_mult"] = 1.5
                 self._add_xp(w, a, -MISSION_XP_FAIL)
-                self.event(w, "mission", f"MISSION ÉCHOUÉE : {m['label']}. −{MISSION_XP_FAIL} XP et loyer ×1,5 pendant 48 h.", a["id"])
-                m["ended"] = w["clock"]
+                self.event(w, "mission", f"PALIER RATÉ : {m['label']}. −{MISSION_XP_FAIL} XP et loyer ×1,5 pendant 48 h. Nouvelle tentative.", a["id"])
         m = a.get("mission")
-        if not m or (m["status"] != "active" and w["clock"] - m.get("ended", 0) >= DAY / 2):
-            pct = [4, 6, 8, 10, 12, 15][a["rank"]]
-            days = random.choice([2, 3, 4, 5])
-            target = round(eq * (1 + pct / 100), 2)
-            a["mission"] = {"status": "active", "label": f"Atteindre {target:.2f} € (+{pct} %) en {days} jours",
+        if not m or m["status"] != "active":
+            idx = a.get("palier_idx", 0)
+            while idx < len(steps) - 1 and eq >= a["allocated"] * (1 + steps[idx] / 100):
+                idx += 1
+            a["palier_idx"] = idx
+            pct = steps[min(idx, len(steps) - 1)]
+            days = min(10, 2 + idx)
+            target = round(a["allocated"] * (1 + pct / 100), 2)
+            a["mission"] = {"status": "active", "idx": idx, "pct": pct,
+                            "label": f"Palier {idx + 1} : {target:.2f} € (+{pct:g} % sur la naissance) en {days} jours",
                             "target": target, "start": w["clock"], "deadline": w["clock"] + days * DAY,
-                            "start_equity": eq, "pct": pct}
-            self.event(w, "mission", f"Nouvelle mission : {a['mission']['label']}.", a["id"])
+                            "start_equity": eq}
+            self.event(w, "mission", f"Nouvel objectif — {a['mission']['label']}.", a["id"])
+
+    # ================================================================ réflexes (sans IA)
+    def _reflexes(self, w, broker, snap, prices, rules):
+        """Vend automatiquement les positions qui touchent leur prise de profit ou leur stop-loss."""
+        fired = 0
+        for a in list(self.alive_agents(w)):
+            for sym in list(a["positions"]):
+                p = a["positions"].get(sym)
+                px = prices.get(sym)
+                if not p or not px:
+                    continue
+                p["last_price_eur"] = px
+                chg = (px / p["avg_price_eur"] - 1) * 100
+                tp, sl = p.get("tp_pct"), p.get("sl_pct")
+                why = None
+                if tp and chg >= tp:
+                    why = f"Réflexe : prise de profit +{tp:g} % atteinte ({chg:+.1f} %)"
+                elif sl and chg <= -sl:
+                    why = f"Réflexe : stop-loss −{sl:g} % touché ({chg:+.1f} %)"
+                if why:
+                    self._sell(w, a, sym, 1.0, broker, snap, why, rules)
+                    if sym not in a["positions"]:
+                        fired += 1
+        return fired
+
+    def reflex_check(self, mode):
+        """Appelé toutes les minutes : vérifie les TP/SL avec les prix du moment, sans appeler Claude."""
+        cfg = self.cfg.get()
+        rules = cfg["worlds"][mode]["rules"]
+        w = self.W(mode)
+        if not w["running"] or (mode == "paper" and cfg["market"].get("offline_demo")):
+            return
+        if not self.tick_locks[mode].acquire(blocking=False):
+            return
+        try:
+            held = {s: p["type"] for a in self.alive_agents(w) for s, p in a["positions"].items()
+                    if p.get("tp_pct") or p.get("sl_pct")}
+            if not held:
+                return
+            snap = self.snaps.get(mode) or {}
+            eurusd = snap.get("eurusd") or 1.08
+            prices = self.market.quick_prices(held, eurusd)
+            if not prices:
+                return
+            broker = self._broker(mode, cfg)
+            snap2 = dict(snap, assets={s: dict(snap.get("assets", {}).get(s, {}), price_eur=px) for s, px in prices.items()},
+                         eurusd=eurusd)
+            snap2.setdefault("stocks_open", snap.get("stocks_open", True))
+            fired = self._reflexes(w, broker, snap2, prices, rules)
+            if fired:
+                # du cash vient d'être libéré : le bot se réveille dans les 2 minutes pour le réinvestir
+                period = rules["tick_minutes"] * 60
+                w["last_tick_real"] = min(w["last_tick_real"], time.time() - period + 120)
+                self.wake[mode].set()
+            self.save()
+        except Exception as e:
+            with self.lock:
+                self.event(w, "error", f"Réflexes : {e}")
+        finally:
+            self.tick_locks[mode].release()
 
     # ================================================================ mort
     def _die(self, w, a, cause, broker, snap, cfg, to_parent=True):
@@ -592,15 +754,39 @@ class Engine:
              f"Stress : {a['stress']}/100 | Loyer actuel : {rent:.2f} €/jour"
              + (f" (survie sans aucun gain : {margin / rent:.1f} jours)" if rent > 0 else " (immunité active)"),
              f"Record : {a['peak']:.2f} € | Gains réalisés : {a['realized']:+.2f} € | Loyer payé : {a['rent_paid']:.2f} €"]
-        if a["stress"] >= 65 or margin < (a["allocated"] - a["threshold"]) * 0.25:
+        if margin < (a["allocated"] - a["threshold"]) * 0.25:
             L.append(f"!!! ZONE CRITIQUE : tu es à {margin:.2f} € de la mort. Chaque erreur peut être la dernière. !!!")
-        elif a["stress"] >= 35:
-            L.append("Attention : ta marge se réduit. La mort se rapproche.")
+        # --- les pressions, chiffrées
+        pr = a.get("pressures", {})
+        expo = self.exposure_pct(a, eq)
+        mine, btc = self.btc_perf(w, a)
+        hours_no_record = (w["clock"] - a.get("last_record", a["born"])) / 3600
+        L.append("TES PRESSIONS (0 = calme, 100 = insupportable) :")
+        labels = {k: lbl for k, lbl, _ in self.PRESSURES}
+        details = {
+            "survie": f"marge {margin:.2f} €",
+            "cash": f"exposition {expo:.0f} % (objectif ≥ {rules.get('target_exposure_pct', 80)} %)"
+                    + (f" — tu PERDS {rules.get('idle_xp_penalty_per_hour', 2)} XP/heure" if expo < rules.get('target_exposure_pct', 80) - 20 else ""),
+            "diversif": f"{len(a['positions'])} position(s) (objectif ≥ {rules.get('target_positions', 3)})",
+            "btc": (f"toi {mine:+.2f} % depuis ta naissance vs BTC {btc:+.2f} % → "
+                    + ("tu le BATS" if mine >= btc else f"tu as {btc - mine:.2f} points de RETARD")) if btc is not None else "référence indisponible",
+            "faim": f"{hours_no_record:.1f} h sans nouveau record",
+            "palier": "voir objectif ci-dessous", "loyer": f"{rent:.2f} €/jour", "chute": f"{(a['peak'] - eq):.2f} € sous ton record",
+        }
+        for k, lbl, _ in self.PRESSURES:
+            if k in pr:
+                L.append(f"  {lbl} : {pr[k] * 100:.0f} — {details.get(k, '')}")
+        st = self.trade_stats(w, a["id"])
+        if st["closed"]:
+            L.append(f"TON BILAN : {st['wins']} gagnés / {st['losses']} perdus ({st['win_rate']:.0f} %), "
+                     f"série en cours : {st['streak']} {'victoire(s)' if st['streak_win'] else 'défaite(s)'}, "
+                     f"meilleur trade {st['best']['symbol']} {st['best']['pnl']:+.2f} €, pire {st['worst']['symbol']} {st['worst']['pnl']:+.2f} €")
         if a["kind"] == "prime":
-            L.append(f"Rang : {r['name']} ({a['xp']:.0f} XP)" + (f" — prochain : {nxt['name']} à {nxt['xp']} XP" if nxt else " — rang maximal"))
+            L.append(f"Rang : {r['name']} ({a['xp']:.0f} XP)" + (f" — prochain : {nxt['name']} à {nxt['xp']} XP" if nxt else " — rang maximal")
+                     + f" | Paliers franchis : {a.get('paliers_won', 0)}")
             m = a.get("mission")
             if m and m["status"] == "active":
-                L.append(f"MISSION : {m['label']} — reste {(m['deadline'] - w['clock']) / 3600:.1f} h, "
+                L.append(f"OBJECTIF EN COURS — {m['label']} — reste {(m['deadline'] - w['clock']) / 3600:.1f} h, "
                          f"progression {(eq - m['start_equity']) / max(1e-9, m['target'] - m['start_equity']) * 100:.0f} %")
             kids = [c for c in self.alive_agents(w) if c["parent"] == a["id"]]
             can = r["spawn"] and len(kids) < rules["max_agents"]
@@ -611,6 +797,7 @@ class Engine:
                 for c in kids:
                     L.append(f"  [{c['id']}] {c['name']} — « {c['strategy']} » — valeur {self.equity(c, snap):.2f} € "
                              f"(alloué {c['allocated']:.2f} €, seuil {c['threshold']:.2f} €)")
+        L.append(f"Défaut si tu ne précises rien à l'achat : TP +{rules.get('default_tp_pct', 12)} %, SL −{rules.get('default_sl_pct', 7)} %.")
         L.append(f"LIMITES : position max {self.max_pos_pct(rules, a)} % de ta valeur par actif, ordre max {rules['max_order_eur']:.2f} €, "
                  f"ordre min {'5' if 'binance' in cfg['worlds'][w['mode']]['broker'] and not snap.get('offline') else '1'} €. "
                  f"Marché actions US : {'OUVERT' if snap['stocks_open'] else 'FERMÉ'}.")
@@ -618,7 +805,8 @@ class Engine:
         for s, p in a["positions"].items():
             px = snap["assets"].get(s, {}).get("price_eur", p.get("last_price_eur", p["avg_price_eur"]))
             L.append(f"  {s} ({p['type']}) qté {p['qty']:.6g} | prix moyen {fmt_price(p['avg_price_eur'])} € | actuel {fmt_price(px)} € | "
-                     f"valeur {p['qty'] * px:.2f} € | P&L {(px / p['avg_price_eur'] - 1) * 100:+.2f} %")
+                     f"valeur {p['qty'] * px:.2f} € | P&L {(px / p['avg_price_eur'] - 1) * 100:+.2f} %"
+                     + (f" | réflexes TP +{p['tp_pct']:g} % / SL −{p['sl_pct']:g} %" if p.get("tp_pct") else " | AUCUN réflexe"))
         if a["last_order_errors"]:
             L.append("ORDRES REFUSÉS AU CYCLE PRÉCÉDENT : " + " ; ".join(a["last_order_errors"]))
         if a["memory"]:
@@ -678,7 +866,10 @@ class Engine:
                 model = self._model_for(a, cfg)
                 if a["kind"] == "prime":
                     system = brainmod.SYSTEM_PRIME.format(name=a["name"], gen=w["generation"], initial=a["allocated"],
-                                                          threshold=a["threshold"], rent=a["rent_base"], creator="ton créateur")
+                                                          threshold=a["threshold"], rent=a["rent_base"], creator="ton créateur",
+                                                          target_exp=rules.get("target_exposure_pct", 80),
+                                                          idle_ok=100 - rules.get("target_exposure_pct", 80),
+                                                          target_pos=rules.get("target_positions", 3))
                 else:
                     parent = w["agents"].get(a["parent"], {})
                     system = brainmod.SYSTEM_AGENT.format(name=a["name"], parent=parent.get("name", "?"), gen=w["generation"],
@@ -796,6 +987,14 @@ class Engine:
             with self.lock:
                 self.event(w, "error", f"Échec d'achat {sym} : {e}", a["id"])
             return
+        def pct(v, default, lo, hi):
+            try:
+                v = float(v)
+            except (TypeError, ValueError):
+                v = default
+            return round(min(hi, max(lo, v)), 2)
+        tp = pct(o.get("tp_pct"), rules.get("default_tp_pct", 12), 1, 300)
+        sl = pct(o.get("sl_pct"), rules.get("default_sl_pct", 7), 1, 40)
         with self.lock:
             a["cash_eur"] -= amt_final
             p = a["positions"].get(sym)
@@ -806,10 +1005,11 @@ class Engine:
             else:
                 a["positions"][sym] = {"qty": f["qty"], "avg_price_eur": amt_final / f["qty"], "type": x["type"],
                                        "opened": w["clock"], "last_price_eur": x["price_eur"]}
+            a["positions"][sym]["tp_pct"], a["positions"][sym]["sl_pct"] = tp, sl
             t = {"t": w["clock"], "agent": a["id"], "side": "ACHAT", "symbol": sym, "qty": f["qty"], "price_eur": f["price_eur"],
                  "eur": amt_final, "fee": f["fee_eur"], "pnl": None, "reason": (o.get("raison") or "")[:200], "ref": f["ref"]}
             self._log_trade(w, t)
-            self.event(w, "trade", f"ACHAT {sym} — {amt_final:.2f} € à {fmt_price(f['price_eur'])} €. {t['reason']}", a["id"])
+            self.event(w, "trade", f"ACHAT {sym} — {amt_final:.2f} € à {fmt_price(f['price_eur'])} € (TP +{tp:g} %, SL −{sl:g} %). {t['reason']}", a["id"])
 
     def _sell(self, w, a, sym, part, broker, snap, reason, rules):
         p = a["positions"].get(sym)
@@ -865,6 +1065,7 @@ class Engine:
             for s, p in a["positions"].items():
                 px = snap["assets"][s]["price_eur"] if snap and s in snap["assets"] else p.get("last_price_eur", p["avg_price_eur"])
                 pos.append({"symbol": s, "type": p["type"], "qty": p["qty"], "avg": p["avg_price_eur"], "price": px,
+                        "tp": p.get("tp_pct"), "sl": p.get("sl_pct"),
                             "value": p["qty"] * px, "pnl_pct": (px / p["avg_price_eur"] - 1) * 100,
                             "pnl": p["qty"] * (px - p["avg_price_eur"])})
             agents.append({**{k: a[k] for k in ("id", "name", "kind", "parent", "strategy", "alive", "born", "died", "cash_eur",
@@ -876,7 +1077,13 @@ class Engine:
                              "runway_days": (eq - a["threshold"]) / rent if rent > 0 else None,
                              "immune": a.get("immune_until", 0) > w["clock"], "fined": a.get("fine_until", 0) > w["clock"],
                              "max_pos_pct": self.max_pos_pct(rules, a), "model": self._model_for(a, cfg),
-                             "can_spawn": r["spawn"]}})
+                             "can_spawn": r["spawn"], "pressures": a.get("pressures", {}),
+                             "exposure": self.exposure_pct(a, eq) if a["alive"] else 0,
+                             "btc_perf": self.btc_perf(w, a)[1] if a["alive"] else None,
+                             "my_perf": self.btc_perf(w, a)[0] if a["alive"] else None,
+                             "stats": self.trade_stats(w, a["id"]), "paliers_won": a.get("paliers_won", 0),
+                             "trophies": a.get("trophies", []), "idle_xp_lost": a.get("idle_xp_lost", 0),
+                             "last_record": a.get("last_record", a["born"])}})
         demo = mode == "paper" and cfg["market"].get("offline_demo")
         period = DEMO_TICK_SECONDS if demo else rules["tick_minutes"] * 60
         market = []
@@ -893,4 +1100,6 @@ class Engine:
             "stocks_open": snap["stocks_open"] if snap else None, "eurusd": snap["eurusd"] if snap else None,
             "total_equity": sum(a["equity"] for a in agents if a["alive"]), "day_start_equity": w["day_start_equity"],
             "ranks": RANKS, "arm_phrase": LIVE_ARM_PHRASE,
+            "pressure_defs": [{"key": k, "label": l, "weight": wt} for k, l, wt in self.PRESSURES],
+            "stats": self.trade_stats(w),
         }

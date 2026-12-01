@@ -4,10 +4,37 @@ import json
 import os
 import threading
 
+import shutil
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DATA_DIR = os.path.join(ROOT, "data")
+LEGACY_DATA_DIR = os.path.join(ROOT, "data")
+
+
+def _data_dir():
+    """Dossier fixe, indépendant du dossier du programme : une mise à jour de NOVA ne perd plus rien.
+    Par défaut Documents/NOVA-data (modifiable avec la variable d'environnement NOVA_DATA)."""
+    if os.environ.get("NOVA_DATA"):
+        return os.path.abspath(os.path.expanduser(os.environ["NOVA_DATA"]))
+    home = os.path.expanduser("~")
+    docs = os.path.join(home, "Documents")
+    return os.path.join(docs if os.path.isdir(docs) else home, "NOVA-data")
+
+
+DATA_DIR = _data_dir()
 CONFIG_PATH = os.path.join(DATA_DIR, "config.json")
 STATE_PATH = os.path.join(DATA_DIR, "state.json")
+
+
+def migrate_legacy_data():
+    """Copie l'ancien dossier data/ (à côté du programme) vers le dossier fixe, une seule fois."""
+    if os.path.exists(CONFIG_PATH) or not os.path.exists(os.path.join(LEGACY_DATA_DIR, "config.json")):
+        return False
+    os.makedirs(DATA_DIR, exist_ok=True)
+    for name in ("config.json", "state.json"):
+        src = os.path.join(LEGACY_DATA_DIR, name)
+        if os.path.exists(src):
+            shutil.copy2(src, os.path.join(DATA_DIR, name))
+    return True
 
 SECRET_FIELDS = ("api_key", "key", "secret")
 MASK = "••••••••"
@@ -27,6 +54,15 @@ DEFAULT_RULES = {
     "max_agents": 3,                # sous-agents simultanés max
     "agent_rent_ratio": 0.5,        # loyer d'un sous-agent = loyer × ratio × (capital agent / capital initial)
     "universe_size": 25,            # nb de cryptos les plus échangées montrées au bot
+    # --- pressions et ambitions
+    "target_exposure_pct": 80,      # part du capital qui doit être investie (sinon : pression « cash dormant »)
+    "target_positions": 3,          # nombre de positions visé (sinon : pression « diversification »)
+    "idle_xp_penalty_per_hour": 2,  # XP perdus par heure quand trop de cash dort
+    "palier_steps": "5,10,20,35,50,75,100,150,200,300,500,900",  # paliers en % au-dessus du capital de naissance
+    # --- réflexes automatiques (sans IA)
+    "default_tp_pct": 12,           # prise de profit si le bot n'en donne pas
+    "default_sl_pct": 7,            # stop-loss si le bot n'en donne pas
+    "reflex_seconds": 60,           # fréquence de vérification des TP/SL
 }
 
 DEFAULT_CONFIG = {

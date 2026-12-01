@@ -8,7 +8,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from . import brain as brainmod
 from .brokers import BROKER_LABELS, LIVE_BROKERS, PAPER_BROKERS, make_broker
-from .config import ROOT, ConfigStore
+from .config import DATA_DIR, ROOT, ConfigStore, migrate_legacy_data
 from .engine import LIVE_ARM_PHRASE, Engine
 
 WEB = os.path.join(ROOT, "web")
@@ -16,6 +16,8 @@ WEB = os.path.join(ROOT, "web")
 
 class App:
     def __init__(self):
+        if migrate_legacy_data():
+            print(f"  Anciennes données copiées vers {DATA_DIR}")
         self.cfg = ConfigStore()
         self.engine = Engine(self.cfg)
 
@@ -135,7 +137,7 @@ def serve(port=8750, open_browser=True):
     app = App()
     srv = ThreadingHTTPServer(("127.0.0.1", port), make_handler(app))
     url = f"http://127.0.0.1:{port}"
-    print(f"\n  NOVA est en ligne → {url}\n  Laisse cette fenêtre ouverte : fermer la fenêtre endort le bot.\n")
+    print(f"\n  NOVA est en ligne → {url}\n  Données : {DATA_DIR}\n  Laisse cette fenêtre ouverte : fermer la fenêtre endort le bot.\n")
     if open_browser:
         import webbrowser
         threading.Timer(1.0, lambda: webbrowser.open(url)).start()

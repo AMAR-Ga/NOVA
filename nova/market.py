@@ -32,20 +32,32 @@ def us_market_open(now=None):
     return 9 * 60 + 30 <= minutes < 16 * 60
 
 
-def metrics_from_closes(closes):
-    closes = [c for c in closes if c]
-    if len(closes) < 3:
+def metrics_from_closes(closes, ts=None):
+    """Variations à partir de bougies horaires. Avec les horodatages (ts, en secondes), la variation
+    « 24 h » porte sur 24 heures réelles — indispensable pour les actions, qui ne cotent que 6 h 30 par jour."""
+    pairs = [(t, c) for t, c in zip(ts or [None] * len(closes), closes) if c]
+    if len(pairs) < 3:
         return None
+    closes = [c for _, c in pairs]
     last = closes[-1]
 
-    def ch(n):
-        ref = closes[-1 - n] if len(closes) > n else closes[0]
+    def ref_at(seconds, n_bars):
+        if ts:
+            target = pairs[-1][0] - seconds
+            ref = closes[0]
+            for t, c in pairs:
+                if t <= target:
+                    ref = c
+            return ref
+        return closes[-1 - n_bars] if len(closes) > n_bars else closes[0]
+
+    def pct(ref):
         return (last / ref - 1) * 100 if ref else 0.0
 
     rets = [closes[i] / closes[i - 1] - 1 for i in range(max(1, len(closes) - 24), len(closes)) if closes[i - 1]]
     vol = statistics.pstdev(rets) * 100 if len(rets) > 2 else 0.0
-    return {"ch1h": ch(1), "ch24h": ch(24), "ch7d": (last / closes[0] - 1) * 100, "vol": vol,
-            "spark": [round(c, 8) for c in closes[-48::4]]}
+    return {"ch1h": pct(ref_at(3600, 1)), "ch24h": pct(ref_at(86400, 24)), "ch7d": (last / closes[0] - 1) * 100,
+            "vol": vol, "spark": [round(c, 8) for c in closes[-48::4]]}
 
 
 class Market:
@@ -110,8 +122,8 @@ class Market:
         top = sorted(rows, key=lambda b: float(rows[b]["quoteVolume"]), reverse=True)[: int(rules.get("universe_size", 25))]
         for base in list(dict.fromkeys(top + [s for s in extra_syms if s in rows])):
             t = rows[base]
-            closes = self._klines(base + "USDT")
-            m = metrics_from_closes(closes) if closes else None
+            kl = self._klines(base + "USDT")
+            m = metrics_from_closes(kl[0], kl[1]) if kl else None
             price_usd = float(t["lastPrice"])
             a = {"type": "crypto", "price_usd": price_usd, "price_eur": price_usd / usd,
                  "volume_m": float(t["quoteVolume"]) / 1e6, "ch24h": float(t["priceChangePercent"]),
@@ -130,9 +142,9 @@ class Market:
         try:
             k = net.request("GET", "https://api.binance.com/api/v3/klines",
                             params={"symbol": pair, "interval": "1h", "limit": 168})
-            closes = [float(x[4]) for x in k]
-            self.kline_cache[pair] = (time.time(), closes)
-            return closes
+            data = ([float(x[4]) for x in k], [x[0] / 1000 for x in k])
+            self.kline_cache[pair] = (time.time(), data)
+            return data
         except Exception:
             return c[1] if c else None
 
@@ -146,8 +158,11 @@ class Market:
                 r = net.request("GET", f"https://query1.finance.yahoo.com/v8/finance/chart/{sym}",
                                 params={"range": "7d", "interval": "1h"})
                 res = r["chart"]["result"][0]
-                closes = [x for x in res["indicators"]["quote"][0]["close"] if x]
-                data = {"price": float(res["meta"]["regularMarketPrice"]), "closes": closes}
+                raw = res["indicators"]["quote"][0]["close"]
+                tss = res.get("timestamp") or []
+                pairs = [(t, c) for t, c in zip(tss, raw) if c]
+                data = {"price": float(res["meta"]["regularMarketPrice"]),
+                        "closes": [c for _, c in pairs], "ts": [t for t, _ in pairs]}
                 self.kline_cache["Y:" + sym] = (time.time(), data)
             except Exception as e:
                 if c:
@@ -156,8 +171,31 @@ class Market:
                     if not quiet:
                         snap["errors"].append(f"Action {sym} indisponible ({str(e)[:80]})")
                     return
-        m = metrics_from_closes(data["closes"] + [data["price"]]) or {"ch1h": 0, "ch24h": 0, "ch7d": 0, "vol": 0, "spark": []}
+        ts = data.get("ts")
+        m = metrics_from_closes(data["closes"] + [data["price"]], (ts + [time.time()]) if ts else None) or {"ch1h": 0, "ch24h": 0, "ch7d": 0, "vol": 0, "spark": []}
         snap["assets"][sym] = dict(m, type="stock", price_usd=data["price"], price_eur=data["price"] / usd, volume_m=0.0)
+
+    def quick_prices(self, held, eurusd):
+        """Prix actuels (en €) des seuls actifs détenus — utilisé par les réflexes toutes les minutes."""
+        out = {}
+        crypto = [s for s, t in held.items() if t == "crypto"]
+        if crypto:
+            try:
+                import json as _json
+                r = net.request("GET", "https://api.binance.com/api/v3/ticker/price",
+                                params={"symbols": _json.dumps([s + "USDT" for s in crypto], separators=(",", ":"))})
+                for x in r:
+                    out[x["symbol"][:-4]] = float(x["price"]) / eurusd
+            except Exception:
+                pass
+        for s in [s for s, t in held.items() if t == "stock"]:
+            try:
+                r = net.request("GET", f"https://query1.finance.yahoo.com/v8/finance/chart/{s}",
+                                params={"range": "1d", "interval": "1m"})
+                out[s] = float(r["chart"]["result"][0]["meta"]["regularMarketPrice"]) / eurusd
+            except Exception:
+                pass
+        return out
 
     # ---------------------------------------------------------------- démo hors-ligne
     def _offline_snapshot(self, rules, extra):

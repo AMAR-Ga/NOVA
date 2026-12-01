@@ -102,7 +102,7 @@ function vDash() {
     missionHtml = `<div class="spread"><b>${esc(m.label)}</b>${stt}</div>
       <div class="meter"><div class="lbl"><span>Progression</span><b>${nf(prog * 100, 0)} %</b></div><div class="bar"><i style="width:${prog * 100}%"></i></div></div>
       ${m.status === "active" ? `<div class="meter"><div class="lbl"><span>Temps restant</span><b>${left > 0 ? dur(left) : "écoulé"}</b></div><div class="bar stress"><i style="width:${Math.min(100, (1 - left / (m.deadline - m.start)) * 100)}%"></i></div></div>` : ""}
-      <p class="small muted" style="margin:10px 0 0">Réussite : +150 XP et 24 h sans loyer. Échec : −75 XP et loyer ×1,5 pendant 48 h.</p>`;
+      <p class="small muted" style="margin:10px 0 0">Palier franchi : +100 XP (plus 50 par niveau), 24 h sans loyer et un trophée. Raté : −75 XP et loyer ×1,5 pendant 48 h.${p.paliers_won ? ` · <b style="color:var(--warn)">🏆 ${p.paliers_won} palier(s) franchi(s)</b>` : ""}</p>`;
   }
   const last = [...d.events].reverse().find(e => e.kind === "thought" && e.agent === p.id);
   const kids = d.agents.filter(a => a.alive && a.kind === "agent");
@@ -129,7 +129,8 @@ function vDash() {
           <span class="chip c">${esc(p.model)}</span>
         </div>
       </div>
-      <div class="panel"><h3>Mission</h3>${missionHtml}</div>
+      <div class="panel"><h3>Objectif : palier</h3>${missionHtml}</div>
+      <div class="panel"><h3>Pressions <span class="r small muted">ce qui le pousse à investir</span></h3>${pressuresHtml(p)}</div>
       <div class="panel"><h3>Commandes</h3>
         <div class="row">
           ${d.running ? `<button class="btn" data-act="pause">⏸ Pause</button>` : `<button class="btn primary" data-act="start">▶ Réveiller</button>`}
@@ -147,6 +148,7 @@ function vDash() {
         <div class="kpi"><div class="k">Coffre</div><div class="v" style="color:var(--vi)">${eur(d.vault.balance)}</div><div class="s">loyers encaissés</div></div>
         <div class="kpi"><div class="k">Survie sans gain</div><div class="v" style="color:${p.runway_days != null && p.runway_days < 10 ? "var(--bad)" : "var(--txt)"}">${p.runway_days == null ? "∞" : nf(p.runway_days, 1) + " j"}</div><div class="s">au loyer actuel</div></div>
       </div>
+      <div class="kpis">${statsKpis(p)}</div>
       ${panelChart()}
       <div class="panel"><h3>Flux de conscience <span class="r">${last ? `<span class="chip">${tfmt(last.t)}</span> <span class="chip w">${esc(last.data?.mood || "")}</span>` : ""}</span></h3>
         ${last ? `<div class="thought">${esc(last.text)}</div><p class="small muted" style="margin:10px 0 0">Décision : <b style="color:var(--txt)">${esc(last.data?.orders || "")}</b> · cerveau ${esc(last.data?.model || "")}</p>` : `<div class="empty">Le bot n'a pas encore pensé. ${d.running ? "Premier réveil imminent…" : "Réveille-le."}</div>`}
@@ -176,9 +178,37 @@ function vBirth() {
 }
 function positionsTable(pos) {
   if (!pos.length) return `<div class="empty">Aucune position : tout est en cash.</div>`;
-  return `<table><tr><th>Actif</th><th>Quantité</th><th>Prix moyen</th><th>Prix actuel</th><th>Valeur</th><th>P&L</th></tr>
+  return `<table><tr><th>Actif</th><th>Quantité</th><th>Prix moyen</th><th>Prix actuel</th><th>Valeur</th><th>P&L</th><th>Réflexes</th></tr>
   ${pos.map(x => `<tr><td><b>${esc(x.symbol)}</b> <span class="muted">${x.type === "stock" ? "action" : "crypto"}</span></td><td>${x.qty.toPrecision(5)}</td>
-  <td>${price(x.avg)}</td><td>${price(x.price)}</td><td>${eur(x.value)}</td><td class="${cls(x.pnl)}">${sgn(x.pnl_pct)} (${eur(x.pnl)})</td></tr>`).join("")}</table>`;
+  <td>${price(x.avg)}</td><td>${price(x.price)}</td><td>${eur(x.value)}</td><td class="${cls(x.pnl)}">${sgn(x.pnl_pct)} (${eur(x.pnl)})</td>
+  <td>${x.tp ? reflexBar(x) : `<span class="muted">aucun</span>`}</td></tr>`).join("")}</table>`;
+}
+function reflexBar(x) {
+  const lo = -x.sl, hi = x.tp, f = Math.max(0, Math.min(1, (x.pnl_pct - lo) / (hi - lo)));
+  return `<div style="min-width:120px"><div class="bar life" style="height:6px"><i style="width:${f * 100}%"></i></div>
+    <div class="spread small mono" style="margin-top:3px;font-size:10px"><span class="down">SL −${x.sl}%</span><span class="up">TP +${x.tp}%</span></div></div>`;
+}
+function pressuresHtml(p) {
+  const defs = S.d.pressure_defs || [], pr = p.pressures || {};
+  const det = {
+    survie: eur(p.equity - p.threshold) + " de marge",
+    cash: `${nf(p.exposure, 0)} % investi`,
+    diversif: `${p.positions.length} position(s)`,
+    btc: p.btc_perf == null ? "—" : `toi ${sgn(p.my_perf, 1)} · BTC ${sgn(p.btc_perf, 1)}`,
+    faim: `${nf((S.d.clock - p.last_record) / 3600, 1)} h sans record`,
+    palier: p.mission ? `objectif ${eur(p.mission.target)}` : "",
+    loyer: eur(p.rent_now) + "/j", chute: eur(Math.max(0, p.peak - p.equity)) + " sous le record",
+  };
+  return defs.map(d => { const v = Math.round((pr[d.key] || 0) * 100); return `<div class="meter" style="margin-top:10px"><div class="lbl"><span>${esc(d.label)} <span style="opacity:.7">· ${esc(det[d.key] || "")}</span></span><b style="color:${v >= 70 ? "var(--bad)" : v >= 35 ? "var(--warn)" : "var(--txt)"}">${v}</b></div><div class="bar stress" style="height:6px"><i style="width:${v}%"></i></div></div>`; }).join("")
+    + (p.idle_xp_lost > 0.5 ? `<p class="small" style="color:var(--warn);margin:10px 0 0">XP perdus à cause du cash dormant : ${nf(p.idle_xp_lost, 0)}</p>` : "");
+}
+function statsKpis(p) {
+  const st = p.stats || {};
+  const vs = p.btc_perf == null ? null : p.my_perf - p.btc_perf;
+  return `<div class="kpi"><div class="k">Taux de réussite</div><div class="v">${st.win_rate == null ? "—" : nf(st.win_rate, 0) + " %"}</div><div class="s">${st.wins || 0} gagnés · ${st.losses || 0} perdus</div></div>
+    <div class="kpi"><div class="k">Série en cours</div><div class="v" style="color:${st.streak_win ? "var(--ok)" : st.streak_win === false ? "var(--bad)" : "var(--txt)"}">${st.streak ? (st.streak_win ? "🔥 " : "") + st.streak + (st.streak_win ? " gagnés" : " perdus") : "—"}</div><div class="s">trades clôturés d'affilée</div></div>
+    <div class="kpi"><div class="k">Meilleur trade</div><div class="v up">${st.best ? sgn(st.best.pnl, 2, " €") : "—"}</div><div class="s">${st.best ? esc(st.best.symbol) : "aucun trade clôturé"}</div></div>
+    <div class="kpi"><div class="k">Face au BTC</div><div class="v ${vs == null ? "" : cls(vs)}">${vs == null ? "—" : sgn(vs, 1, " pts")}</div><div class="s">${vs == null ? "référence en attente" : vs >= 0 ? "il bat le Bitcoin" : "en retard sur le Bitcoin"}</div></div>`;
 }
 function sparkSvg(v) {
   if (!v || v.length < 2) return "";
@@ -254,7 +284,7 @@ function vAgents() {
   return `<div class="grid g2">${ag.length ? ag.map(agentCard).join("") : `<div class="panel"><div class="empty">Aucun agent vivant.</div></div>`}</div>
   <div class="panel" style="margin-top:16px"><h3>Échelle des récompenses</h3>
    <table><tr><th>Rang</th><th>XP</th><th>Loyer</th><th>Position max</th><th>Cerveau</th><th>Sous-agents</th></tr>${ranks}</table>
-   <p class="small muted">XP : +20 par euro gagné au-dessus du record, +150 par mission réussie, −75 par mission ratée. Un sous-agent rapporte 25 % de ses gains en XP à son parent.</p></div>`;
+   <p class="small muted">XP : +20 par euro gagné au-dessus du record, +100 à +600 par palier franchi, −75 par palier raté, et des XP perdus chaque heure où trop de cash dort. Un sous-agent rapporte 25 % de ses gains en XP à son parent.</p></div>`;
 }
 function agentCard(a) {
   return `<div class="agent ${a.alive ? "" : "dead"}">
@@ -387,12 +417,19 @@ const RULES = [
   ["universe_size", "Cryptos dans le radar", "Les plus échangées sur Binance."],
   ["sim_fee_pct", "Frais simulés (%)", "Simulateur interne uniquement."],
   ["sim_slippage_pct", "Glissement simulé (%)", "Simulateur interne uniquement."],
+  ["target_exposure_pct", "Exposition visée (%)", "Part du capital qui doit être investie."],
+  ["target_positions", "Positions visées", "Nombre minimum d'actifs différents."],
+  ["idle_xp_penalty_per_hour", "XP perdus / heure (cash dormant)", "Quand l'exposition est 20 pts sous l'objectif."],
+  ["default_tp_pct", "Prise de profit par défaut (%)", "Si le bot n'en donne pas."],
+  ["default_sl_pct", "Stop-loss par défaut (%)", "Si le bot n'en donne pas."],
+  ["reflex_seconds", "Vérification des réflexes (s)", "TP/SL contrôlés sans IA."],
 ];
 function vSettings() {
   const c = S.d.config, r = c.worlds[S.mode].rules, live = S.mode === "live";
   return `<div class="stack">
   <div class="panel"><h3>Règles du monde ${live ? "RÉEL" : "SIMULATION"} <span class="r small muted">change de monde en haut pour régler l'autre</span></h3>
-    <div class="form-grid">${RULES.map(([k, l, h]) => `<div class="field"><label>${l}</label><input type="number" step="any" data-path="worlds.${S.mode}.rules.${k}" value="${r[k]}"><span class="hint">${h}</span></div>`).join("")}</div>
+    <div class="form-grid">${RULES.map(([k, l, h]) => `<div class="field"><label>${l}</label><input type="number" step="any" data-path="worlds.${S.mode}.rules.${k}" value="${r[k] ?? ""}"><span class="hint">${h}</span></div>`).join("")}
+      <div class="field"><label>Paliers (% au-dessus du capital de naissance)</label><input type="text" data-path="worlds.${S.mode}.rules.palier_steps" value="${esc(r.palier_steps || "")}"><span class="hint">Séparés par des virgules. La deadline s'allonge à chaque palier.</span></div></div>
     <div class="row" style="margin-top:14px;gap:22px">
       <label class="toggle"><input type="checkbox" data-path="worlds.${S.mode}.rules.allow_crypto" ${r.allow_crypto ? "checked" : ""}> Crypto autorisée</label>
       <label class="toggle"><input type="checkbox" data-path="worlds.${S.mode}.rules.allow_stocks" ${r.allow_stocks ? "checked" : ""}> Actions US autorisées</label>
