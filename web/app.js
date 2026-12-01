@@ -152,7 +152,7 @@ function vDash() {
   <section class="row2" style="margin-top:16px">
     <div class="wide panel">
       <h3>Ce que pense ${esc(p.name)} <span class="r">${last ? `${tfmt(last.real || last.t)} · ${esc(last.data?.model || "")}` : ""}</span></h3>
-      ${last ? `<p class="thought">« ${esc(last.text)} »</p><p class="small muted" style="margin:10px 0 0">Décision : ${esc(last.data?.orders || "")}</p>` : `<div class="empty">Pas encore de pensée. ${d.running ? "Premier réveil imminent." : "Réveille-le."}</div>`}
+      ${last ? `<p class="thought">« ${esc(last.text)} »</p><p class="small muted" style="margin:10px 0 0">Décision : ${esc(last.data?.orders || "")}${last.data?.tools?.length ? ` · a consulté : ${esc(last.data.tools.join(", "))}` : ""}</p>` : `<div class="empty">Pas encore de pensée. ${d.running ? "Premier réveil imminent." : "Réveille-le."}</div>`}
       ${d.running && d.wake_minutes ? `<p class="small muted" style="margin:6px 0 0">Prochain réveil choisi : dans ${dur(d.next_tick_in || 0)}${d.wake_reason ? ` · « ${esc(d.wake_reason)} »` : ""}</p>` : ""}
       ${msg ? `<div class="notice blue" style="margin-top:14px"><b>Message pour toi :</b> ${esc(msg.text)}</div>` : ""}
       <div style="margin-top:18px">${positionsTable(p.positions)}</div>
@@ -305,7 +305,7 @@ function vJournal() {
   const d = S.d, kinds = { all: "Tout", thought: "Pensées", trade: "Ordres", mission: "Missions", rank: "Rangs", spawn: "Agents", message: "Messages", error: "Erreurs", death: "Morts" };
   const evs = d.events.filter(e => S.filter === "all" || e.kind === S.filter).reverse();
   const full = evs.map(e => e.kind === "thought"
-    ? `<div class="ev thought"><div class="tm">${tfmt(e.real || e.t)}</div><div><b>${esc(agentName(e.agent))}</b> <span class="chip w">${esc(e.data?.mood || "")}</span> <span class="chip">stress ${e.data?.stress ?? "?"}</span> <span class="chip c">${esc(e.data?.model || "")}</span><div class="thought small" style="margin-top:8px">${esc(e.text)}</div><div class="small muted" style="margin-top:6px">Décision : ${esc(e.data?.orders || "")}</div></div></div>`
+    ? `<div class="ev thought"><div class="tm">${tfmt(e.real || e.t)}</div><div><b>${esc(agentName(e.agent))}</b> <span class="chip w">${esc(e.data?.mood || "")}</span> <span class="chip">stress ${e.data?.stress ?? "?"}</span> <span class="chip c">${esc(e.data?.model || "")}</span><div class="thought small" style="margin-top:8px">${esc(e.text)}</div><div class="small muted" style="margin-top:6px">Décision : ${esc(e.data?.orders || "")}${e.data?.tools?.length ? ` · a consulté : ${esc(e.data.tools.join(", "))}` : ""}</div></div></div>`
     : feed([e])).join("");
   const tr = d.trades.slice().reverse();
   return `<div class="grid g2"><div class="panel"><h3>Journal de bord</h3>

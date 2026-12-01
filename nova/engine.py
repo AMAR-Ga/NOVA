@@ -7,6 +7,7 @@ import time
 import traceback
 
 from . import brain as brainmod
+from . import skills
 from .brokers import BrokerError, cached_tradable, make_broker, PAPER_BROKERS, LIVE_BROKERS
 from .config import load_state, save_state
 from .market import Market
@@ -899,7 +900,7 @@ class Engine:
         cost = inp / 1e6 * price[0] + out / 1e6 * price[1]
         with self.lock:
             u = w["api_usage"]
-            u["calls"] += 1
+            u["calls"] += usage.get("calls", 1)
             u["input_tokens"] += inp
             u["output_tokens"] += out
             u["cost_usd"] += cost
@@ -909,11 +910,50 @@ class Engine:
                 a["brain_cost_eur"] += eur
         return cost
 
+    def _skill_handler(self, w, a, snap, rules, cfg, demo):
+        """Exécute les outils facultatifs que le bot choisit de consulter."""
+        def kind_of(sym):
+            if sym in snap["assets"]:
+                return snap["assets"][sym]["type"]
+            if sym in a["positions"]:
+                return a["positions"][sym]["type"]
+            return "crypto"
+
+        def handler(name, inp):
+            sym = str(inp.get("symbole", "")).upper().strip().replace("/USD", "").replace("USDT", "")
+            if name == "simuler":
+                try:
+                    tp, sl = float(inp.get("tp_pct")), float(inp.get("sl_pct"))
+                except (TypeError, ValueError):
+                    return "simuler : tp_pct et sl_pct doivent être des nombres."
+                tp, sl = min(300, max(0.2, tp)), min(60, max(0.2, sl))
+                horizon = inp.get("horizon_h") or 24
+                closes = self.market.series(sym, kind_of(sym), offline=demo)
+                res = skills.simulate(closes or [], tp, sl, float(horizon), seed=hash((sym, int(time.time() // 3600))))
+                fee = rules.get("sim_fee_pct", 0.1) + rules.get("sim_slippage_pct", 0.05)
+                return skills.format_sim(sym, res, tp, sl, fee)
+            if name == "news":
+                if demo:
+                    return "News indisponibles en démo hors-ligne (marché synthétique)."
+                keys = next((cfg["brokers"][k] for k in ("alpaca_paper", "alpaca_live")
+                             if cfg["brokers"][k].get("key") and cfg["brokers"][k].get("secret")), None)
+                return skills.fetch_news(sym, kind_of(sym), keys)
+            if name == "scanner":
+                series = {}
+                for s_, x in snap["assets"].items():
+                    cl = self.market.series(s_, x["type"], offline=demo)
+                    if cl:
+                        series[s_] = cl
+                return skills.scan(series, snap["assets"])
+            return f"Outil inconnu : {name}"
+        return handler
+
     def _decide(self, mode, w, a, snap, broker, cfg, demo):
         rules = cfg["worlds"][mode]["rules"]
         c = cfg["claude"]
         view = {"positions": a["positions"], "cash_eur": a["cash_eur"], "stress": a["stress"]}
         model = "démo"
+        consulted = []
         try:
             if demo:
                 d = brainmod.demo_decide(view, snap)
@@ -934,8 +974,9 @@ class Engine:
                     system = brainmod.SYSTEM_AGENT.format(name=a["name"], parent=parent.get("name", "?"), gen=w["generation"],
                                                           strategy=a["strategy"], initial=a["allocated"],
                                                           threshold=a["threshold"], rent=a["rent_base"])
-                d, usage = brainmod.call_claude(c["api_key"], model, system, self._context(w, a, snap, rules, cfg),
-                                                int(c.get("max_tokens", 1500)))
+                d, usage, consulted = brainmod.decide_with_tools(
+                    c["api_key"], model, system, self._context(w, a, snap, rules, cfg), int(c.get("max_tokens", 1500)),
+                    skills.TOOLS, self._skill_handler(w, a, snap, rules, cfg, demo))
                 self._charge_usage(w, a, c, model, usage, snap.get("eurusd"))
         except Exception as e:
             with self.lock:
@@ -951,7 +992,7 @@ class Engine:
             self.event(w, "thought", a["last_thought"], a["id"],
                        {"mood": a["mood"], "orders": summary, "model": model, "stress": a["stress"],
                         "wake": wk if (a["kind"] == "prime" and not demo) else None,
-                        "wake_reason": (d.get("raison_reveil") or "")[:200]})
+                        "wake_reason": (d.get("raison_reveil") or "")[:200], "tools": consulted})
             if d.get("memoire"):
                 a["memory"].append(d["memoire"][:300])
                 a["memory"] = a["memory"][-30:]

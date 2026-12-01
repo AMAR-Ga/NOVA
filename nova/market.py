@@ -175,6 +175,21 @@ class Market:
         m = metrics_from_closes(data["closes"] + [data["price"]], (ts + [time.time()]) if ts else None) or {"ch1h": 0, "ch24h": 0, "ch7d": 0, "vol": 0, "spark": []}
         snap["assets"][sym] = dict(m, type="stock", price_usd=data["price"], price_eur=data["price"] / usd, volume_m=0.0)
 
+    def series(self, sym, kind, offline=False):
+        """Clôtures horaires récentes (environ 7 jours) d'un actif, pour les outils du bot."""
+        if offline:
+            d = (self.offline or {}).get(sym)
+            return list(d["hist"]) if d else None
+        if kind == "crypto":
+            kl = self._klines(sym + "USDT")
+            return kl[0] if kl else None
+        c = self.kline_cache.get("Y:" + sym)
+        if not c:
+            tmp = {"assets": {}, "errors": []}
+            self._stock(tmp, sym, 1.0, quiet=True)
+            c = self.kline_cache.get("Y:" + sym)
+        return c[1]["closes"] if c else None
+
     def quick_prices(self, held, eurusd):
         """Prix actuels (en €) des seuls actifs détenus — utilisé par les réflexes toutes les minutes."""
         out = {}
