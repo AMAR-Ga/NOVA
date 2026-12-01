@@ -3,28 +3,38 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>NOVA — Survie algorithmique</title>
+<title>NOVA</title>
+<script>
+  // Thème appliqué avant l'affichage pour éviter un flash
+  (function () {
+    var t = "light";
+    try { t = localStorage.getItem("nova.theme") || "light"; } catch (e) {}
+    if (t === "auto") t = window.matchMedia && matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+    document.documentElement.dataset.theme = t;
+  })();
+</script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/style.css">
 </head>
 <body>
-<div class="grid-bg"></div>
 <header class="top">
-  <div class="brand"><span class="core-dot"></span>NOVA<small>survie algorithmique</small></div>
-  <div class="modes">
-    <button data-mode="paper" class="mode on">SIMULATION</button>
-    <button data-mode="live" class="mode live">RÉEL</button>
+  <div class="brand">NOVA</div>
+  <div class="modes" role="group" aria-label="Monde">
+    <button data-mode="paper" class="mode on">Simulation</button>
+    <button data-mode="live" class="mode live">Réel</button>
   </div>
+  <nav class="tabs" id="tabs">
+    <button data-tab="dash" class="on">Aperçu</button>
+    <button data-tab="agents">Agents</button>
+    <button data-tab="journal">Journal</button>
+    <button data-tab="vault">Coffre</button>
+    <button data-tab="grave">Cimetière</button>
+    <button data-tab="connect">Connexions</button>
+    <button data-tab="settings">Réglages</button>
+  </nav>
   <div class="status" id="status"></div>
 </header>
-<nav class="tabs" id="tabs">
-  <button data-tab="dash" class="on">Tableau de bord</button>
-  <button data-tab="agents">Agents</button>
-  <button data-tab="journal">Journal</button>
-  <button data-tab="vault">Coffre</button>
-  <button data-tab="grave">Cimetière</button>
-  <button data-tab="connect">Connexions</button>
-  <button data-tab="settings">Réglages</button>
-</nav>
 <main id="main"></main>
 <div id="toast"></div>
 <div id="modal" class="modal hidden"><div class="modal-box" id="modal-box"></div></div>

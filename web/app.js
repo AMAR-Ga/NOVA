@@ -51,18 +51,15 @@ const prime = () => S.d && S.d.agents.find(a => a.id === S.d.prime_id && a.alive
 
 function render() {
   const d = S.d; if (!d) return;
-  document.body.classList.toggle("live", S.mode === "live");
   document.querySelectorAll(".mode").forEach(b => b.classList.toggle("on", b.dataset.mode === S.mode));
   document.querySelectorAll("#tabs button").forEach(b => b.classList.toggle("on", b.dataset.tab === S.tab));
   const p = prime();
-  const stress = p ? p.stress : 0;
-  document.documentElement.style.setProperty("--pulse", (60 / (55 + stress * 1.25)).toFixed(2) + "s");
   let st = "";
-  if (d.demo) st += `<span class="pill demo">démo hors-ligne</span>`;
-  if (S.mode === "live") st += `<span class="pill ${d.config.worlds.live.armed ? "dead" : "paused"}">${d.config.worlds.live.armed ? "argent réel armé" : "réel désarmé"}</span>`;
-  st += p ? (d.running ? `<span class="pill alive">● en vie</span>` : `<span class="pill paused">en pause</span>`) : `<span class="pill dead">${d.generation ? "† mort" : "pas encore né"}</span>`;
-  if (d.busy) st += `<span class="blink">${esc(d.busy)}</span>`;
-  else if (d.running && d.next_tick_in != null) st += `<span>réveil dans <b id="cd">${dur(d.next_tick_in)}</b></span>`;
+  if (d.demo) st += `<span class="pill demo">Démo hors-ligne</span>`;
+  if (S.mode === "live") st += `<span class="pill ${d.config.worlds.live.armed ? "dead" : "paused"}">${d.config.worlds.live.armed ? "Argent réel armé" : "Réel désarmé"}</span>`;
+  st += p ? (d.running ? `<span class="pill alive">En vie</span>` : `<span class="pill paused">En pause</span>`) : `<span class="pill dead">${d.generation ? "Mort" : "Pas encore né"}</span>`;
+  if (d.busy) st += `<span class="busy">${esc(d.busy)}</span>`;
+  else if (d.running && d.next_tick_in != null) st += `<span>Réveil dans <b id="cd">${dur(d.next_tick_in)}</b></span>`;
   $("#status").innerHTML = st;
   const views = { dash: vDash, agents: vAgents, journal: vJournal, vault: vVault, grave: vGrave, connect: vConnect, settings: vSettings };
   if (S.tab === "connect" || S.tab === "settings") {
@@ -78,102 +75,105 @@ function render() {
   const cv = $("#chart"); if (cv) drawChart(cv);
 }
 
+/* ------------------------------------------------------------------ thème */
+const css = v => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+function applyTheme(t) {
+  try { localStorage.setItem("nova.theme", t); } catch (e) {}
+  const dark = t === "dark" || (t === "auto" && window.matchMedia && matchMedia("(prefers-color-scheme: dark)").matches);
+  document.documentElement.dataset.theme = dark ? "dark" : "light";
+  const cv = $("#chart"); if (cv) drawChart(cv);
+}
+function themePref() { try { return localStorage.getItem("nova.theme") || "light"; } catch (e) { return "light"; } }
+if (window.matchMedia) matchMedia("(prefers-color-scheme: dark)").addEventListener?.("change", () => { if (themePref() === "auto") applyTheme("auto"); });
+
 /* ------------------------------------------------------------------ tableau de bord */
-function ecgPath(stress) {
-  const amp = 10 + stress * 0.18; let x = 0, dpath = "M0 23";
-  while (x < 600) { dpath += ` L${x + 30} 23 L${x + 36} ${23 - amp * .3} L${x + 42} 23 L${x + 48} 26 L${x + 53} ${23 - amp} L${x + 58} ${23 + amp * .6} L${x + 63} 23 L${x + 80} 23 L${x + 90} ${23 - amp * .25} L${x + 100} 23`; x += 100; }
-  return dpath;
+function ring(frac, color, label, value) {
+  const r = 36, c = 2 * Math.PI * r, off = c * (1 - Math.max(0, Math.min(1, frac)));
+  return `<div><svg width="86" height="86" viewBox="0 0 86 86" aria-hidden="true"><circle cx="43" cy="43" r="${r}" fill="none" stroke="var(--fill)" stroke-width="10"/>
+    <circle cx="43" cy="43" r="${r}" fill="none" stroke="${color}" stroke-width="10" stroke-linecap="round" stroke-dasharray="${c.toFixed(1)}" stroke-dashoffset="${off.toFixed(1)}" transform="rotate(-90 43 43)"/></svg>
+    <div class="lbl">${label}</div><div class="val">${value}</div></div>`;
 }
 function vDash() {
   const d = S.d, p = prime();
   const liveWarn = S.mode === "live" && !d.config.worlds.live.armed
-    ? `<div class="notice red" style="margin-bottom:16px"><b>Mode réel désarmé.</b> Ici, le bot utilise de l'argent réel. Pour l'activer : connecte un broker réel dans <b>Connexions</b>, puis arme le mode dans <b>Réglages</b>. Commence par faire tes preuves en simulation.</div>` : "";
-  if (!p) return liveWarn + vBirth() + `<div class="grid" style="margin-top:16px">${panelChart()}</div>`;
-  const eq = p.equity, ch = (eq / p.allocated - 1) * 100;
+    ? `<div class="notice red" style="margin-bottom:20px"><b>Mode réel désarmé.</b> Ici, le bot utilise de l'argent réel. Pour l'activer : connecte un broker réel dans Connexions, puis arme le mode dans Réglages. Commence par faire tes preuves en simulation.</div>` : "";
+  if (!p) return liveWarn + vBirth() + `<div style="margin-top:16px">${panelChart()}</div>`;
+  const eq = p.equity, gain = eq - p.allocated, ch = (eq / p.allocated - 1) * 100;
   const lifeFrac = Math.max(0, Math.min(1, (eq - p.threshold) / Math.max(1e-6, Math.max(p.peak, p.allocated) - p.threshold)));
   const nxt = p.next_rank, xpFrac = nxt ? (p.xp - p.rank_floor) / (nxt.xp - p.rank_floor) : 1;
-  const stCls = p.stress >= 65 ? "st-hi" : p.stress >= 35 ? "st-mid" : "";
   const m = p.mission;
-  let missionHtml = `<div class="empty">Aucune mission pour l'instant.</div>`;
+  let missionHtml = `<div class="subcard small muted">Aucun objectif pour l'instant.</div>`;
   if (m) {
     const prog = Math.max(0, Math.min(1, (eq - m.start_equity) / Math.max(1e-6, m.target - m.start_equity)));
     const left = m.deadline - d.clock;
-    const stt = { active: `<span class="chip w">en cours</span>`, won: `<span class="chip g">réussie</span>`, lost: `<span class="chip b">échouée</span>` }[m.status];
-    missionHtml = `<div class="spread"><b>${esc(m.label)}</b>${stt}</div>
-      <div class="meter"><div class="lbl"><span>Progression</span><b>${nf(prog * 100, 0)} %</b></div><div class="bar"><i style="width:${prog * 100}%"></i></div></div>
-      ${m.status === "active" ? `<div class="meter"><div class="lbl"><span>Temps restant</span><b>${left > 0 ? dur(left) : "écoulé"}</b></div><div class="bar stress"><i style="width:${Math.min(100, (1 - left / (m.deadline - m.start)) * 100)}%"></i></div></div>` : ""}
-      <p class="small muted" style="margin:10px 0 0">Palier franchi : +100 XP (plus 50 par niveau), 24 h sans loyer et un trophée. Raté : −75 XP et loyer ×1,5 pendant 48 h.${p.paliers_won ? ` · <b style="color:var(--warn)">🏆 ${p.paliers_won} palier(s) franchi(s)</b>` : ""}</p>`;
+    missionHtml = `<div class="subcard"><div class="small muted">${esc(m.label.split(" : ")[0] || "Palier")} · ${m.status === "active" ? (left > 0 ? "reste " + dur(left) : "délai écoulé") : m.status === "won" ? "franchi" : "raté"}</div>
+      <div style="font-weight:600;margin-top:4px">Atteindre ${eur(m.target)}</div>
+      <div class="bar" style="margin-top:10px"><i style="width:${prog * 100}%"></i></div>
+      ${p.paliers_won ? `<div class="small muted" style="margin-top:8px">🏆 ${p.paliers_won} palier(s) franchi(s)</div>` : ""}</div>`;
   }
   const last = [...d.events].reverse().find(e => e.kind === "thought" && e.agent === p.id);
+  const msg = [...d.events].reverse().find(e => e.kind === "message");
   const kids = d.agents.filter(a => a.alive && a.kind === "agent");
+  const vs = p.btc_perf == null ? null : p.my_perf - p.btc_perf;
+  const st = p.stats || {};
   return liveWarn + `
-  <div class="grid g-dash">
-    <div class="stack">
-      <div class="panel ${p.stress >= 65 ? "danger" : ""}">
-        <h3>Noyau vital <span class="r chip v">${esc(p.rank_name)}</span></h3>
-        <div class="core">
-          <div class="orb ${stCls}"><div class="orb-in">
-            <div class="orb-name">${esc(p.name)} · GÉN ${d.generation}</div>
-            <div class="orb-eq">${eur(eq)}</div>
-            <div class="orb-ch ${cls(ch)}">${sgn(ch)}<small>depuis la naissance</small></div>
-            <div class="small muted" style="margin-top:6px">humeur : <b style="color:var(--txt)">${esc(p.mood || "—")}</b></div>
-          </div></div>
-          <svg class="ecg" viewBox="0 0 600 46" preserveAspectRatio="none"><path d="${ecgPath(p.stress)}"/></svg>
-        </div>
-        <div class="meter"><div class="lbl"><span>Vie (marge avant la mort)</span><b>${eur(eq - p.threshold)}</b></div><div class="bar life"><i style="width:${lifeFrac * 100}%"></i></div></div>
-        <div class="meter"><div class="lbl"><span>Stress</span><b>${p.stress}/100</b></div><div class="bar stress"><i style="width:${p.stress}%"></i></div></div>
-        <div class="meter"><div class="lbl"><span>XP ${nxt ? "→ " + esc(nxt.name) : "(rang max)"}</span><b>${nf(p.xp, 0)}${nxt ? " / " + nxt.xp : ""}</b></div><div class="bar xp"><i style="width:${xpFrac * 100}%"></i></div></div>
-        <div class="row small muted" style="margin-top:14px">
-          <span class="chip">seuil de mort ${eur(p.threshold)}</span>
-          <span class="chip ${p.immune ? "g" : p.fined ? "b" : ""}">loyer ${eur(p.rent_now)}/j${p.immune ? " · immunité" : p.fined ? " · amende" : ""}</span>
-          <span class="chip c">${esc(p.model)}</span>
-        </div>
-      </div>
-      <div class="panel"><h3>Objectif : palier</h3>${missionHtml}</div>
-      <div class="panel"><h3>Pressions <span class="r small muted">ce qui le pousse à investir</span></h3>${pressuresHtml(p)}</div>
-      <div class="panel"><h3>Commandes</h3>
-        <div class="row">
-          ${d.running ? `<button class="btn" data-act="pause">⏸ Pause</button>` : `<button class="btn primary" data-act="start">▶ Réveiller</button>`}
-          <button class="btn" data-act="tick" ${d.running ? "" : "disabled"}>⚡ Réfléchir maintenant</button>
-          <button class="btn" data-act="fund">＋ ${S.mode === "paper" ? "Donner des fonds fictifs" : "Allouer de l'argent réel"}</button>
-          <button class="btn danger" data-act="panic">⛔ Urgence : tout vendre</button>
-        </div>
-        ${d.paused_reason && !d.running ? `<p class="small" style="color:var(--warn);margin:12px 0 0">${esc(d.paused_reason)}</p>` : ""}
-      </div>
+  <section class="hero">
+    <div>
+      <div class="hero-sub">${esc(p.name)} · Génération ${d.generation} · ${esc(p.rank_name)}${p.mood ? " · " + esc(p.mood) : ""}</div>
+      <div class="hero-eq">${eur(d.total_equity)}</div>
+      <div class="hero-ch"><span class="${cls(gain)}" style="font-weight:600">${sgn(gain, 2, " €")}  (${sgn(ch)})</span><span class="muted"> depuis la naissance${kids.length ? ` · dont ${kids.length} sous-agent(s)` : ""}</span></div>
     </div>
-    <div class="stack">
-      <div class="kpis">
-        <div class="kpi"><div class="k">Capital total</div><div class="v">${eur(d.total_equity)}</div><div class="s">${kids.length ? `dont ${kids.length} sous-agent(s)` : "bot principal"}</div></div>
-        <div class="kpi"><div class="k">Cash disponible</div><div class="v">${eur(p.cash_eur)}</div><div class="s">${p.positions.length} position(s)</div></div>
-        <div class="kpi"><div class="k">Coffre</div><div class="v" style="color:var(--vi)">${eur(d.vault.balance)}</div><div class="s">loyers encaissés</div></div>
-        <div class="kpi"><div class="k">Survie sans gain</div><div class="v" style="color:${p.runway_days != null && p.runway_days < 10 ? "var(--bad)" : "var(--txt)"}">${p.runway_days == null ? "∞" : nf(p.runway_days, 1) + " j"}</div><div class="s">au loyer actuel</div></div>
-      </div>
-      <div class="kpis">${statsKpis(p)}</div>
-      ${panelChart()}
-      <div class="panel"><h3>Flux de conscience <span class="r">${last ? `<span class="chip">${tfmt(last.t)}</span> <span class="chip w">${esc(last.data?.mood || "")}</span>` : ""}</span></h3>
-        ${last ? `<div class="thought">${esc(last.text)}</div><p class="small muted" style="margin:10px 0 0">Décision : <b style="color:var(--txt)">${esc(last.data?.orders || "")}</b> · cerveau ${esc(last.data?.model || "")}</p>` : `<div class="empty">Le bot n'a pas encore pensé. ${d.running ? "Premier réveil imminent…" : "Réveille-le."}</div>`}
-        ${(() => { const msg = [...d.events].reverse().find(e => e.kind === "message"); return msg ? `<div class="notice blue" style="margin-top:14px"><b>Message pour toi</b> — ${esc(msg.text)}</div>` : ""; })()}
-      </div>
-      <div class="panel"><h3>Positions</h3>${positionsTable(p.positions)}</div>
-      <div class="grid g2">
-        <div class="panel"><h3>Radar de marché <span class="r small">actions US : ${d.stocks_open == null ? "?" : d.stocks_open ? "ouvert" : "fermé"}</span></h3>${marketTable()}</div>
-        <div class="panel"><h3>Derniers évènements</h3><div class="feed scroll">${feed(d.events.slice(-25).reverse())}</div></div>
-      </div>
+    <div class="row">
+      ${d.running ? `<button class="btn primary" data-act="tick">Réfléchir maintenant</button><button class="btn" data-act="pause">Pause</button>` : `<button class="btn primary" data-act="start">Réveiller</button>`}
+      <button class="btn" data-act="fund">${S.mode === "paper" ? "Ajouter des fonds" : "Allouer de l'argent"}</button>
+      <button class="btn danger" data-act="panic">Tout vendre</button>
     </div>
-  </div>`;
+  </section>
+  ${d.paused_reason && !d.running ? `<div class="notice" style="margin-bottom:20px">${esc(d.paused_reason)}</div>` : ""}
+  <section class="kpis">
+    <div class="kpi"><div class="k">Cash disponible</div><div class="v">${eur(p.cash_eur)}</div><div class="s">${nf(p.exposure, 0)} % investi · ${p.positions.length} position(s)</div></div>
+    <div class="kpi"><div class="k">Taux de réussite</div><div class="v">${st.win_rate == null ? "—" : nf(st.win_rate, 0) + " %"}</div><div class="s">${st.wins || 0} gagnés · ${st.losses || 0} perdus${st.streak && st.streak_win ? ` · série de ${st.streak}` : ""}</div></div>
+    <div class="kpi"><div class="k">Face au Bitcoin</div><div class="v ${vs == null ? "" : cls(vs)}">${vs == null ? "—" : sgn(vs, 1, " pt")}</div><div class="s">${vs == null ? "référence en attente" : vs >= 0 ? "en avance" : "en retard"}</div></div>
+    <div class="kpi"><div class="k">Coffre</div><div class="v">${eur(d.vault.balance)}</div><div class="s">loyers encaissés</div></div>
+  </section>
+  <section class="row2" style="margin-top:16px">
+    <div class="wide">${panelChart()}</div>
+    <div class="side panel" style="display:flex;flex-direction:column;gap:18px">
+      <h3 style="margin:0">État vital</h3>
+      <div class="rings">
+        ${ring(lifeFrac, "var(--green)", "Vie", eur(eq - p.threshold, 0))}
+        ${ring(p.stress / 100, p.stress >= 65 ? "var(--red)" : "var(--orange)", "Stress", p.stress)}
+        ${ring(xpFrac, "var(--blue)", "XP", nxt ? `${nf(p.xp, 0)}/${nxt.xp}` : nf(p.xp, 0))}
+      </div>
+      ${missionHtml}
+      <div class="row small muted"><span class="chip">Seuil ${eur(p.threshold, 0)}</span><span class="chip ${p.immune ? "g" : p.fined ? "b" : ""}">Loyer ${eur(p.rent_now)}/j${p.immune ? " · immunité" : p.fined ? " · amende" : ""}</span><span class="chip">${p.runway_days == null ? "survie ∞" : "survie " + nf(p.runway_days, 0) + " j"}</span></div>
+    </div>
+  </section>
+  <section class="row2" style="margin-top:16px">
+    <div class="wide panel">
+      <h3>Ce que pense ${esc(p.name)} <span class="r">${last ? `${tfmt(last.t)} · ${esc(last.data?.model || "")}` : ""}</span></h3>
+      ${last ? `<p class="thought">« ${esc(last.text)} »</p><p class="small muted" style="margin:10px 0 0">Décision : ${esc(last.data?.orders || "")}</p>` : `<div class="empty">Pas encore de pensée. ${d.running ? "Premier réveil imminent." : "Réveille-le."}</div>`}
+      ${msg ? `<div class="notice blue" style="margin-top:14px"><b>Message pour toi :</b> ${esc(msg.text)}</div>` : ""}
+      <div style="margin-top:18px">${positionsTable(p.positions)}</div>
+    </div>
+    <div class="side panel"><h3>Pressions</h3>${pressuresHtml(p)}</div>
+  </section>
+  <section class="row2" style="margin-top:16px">
+    <div class="wide panel"><h3>Derniers évènements</h3><div class="feed scroll">${feed(d.events.slice(-25).reverse())}</div></div>
+    <div class="side panel"><h3>Marché <span class="r">actions US ${d.stocks_open == null ? "?" : d.stocks_open ? "ouvertes" : "fermées"}</span></h3>${marketTable()}</div>
+  </section>`;
 }
 function vBirth() {
   const d = S.d, r = d.config.worlds[S.mode].rules, g = d.cemetery[d.cemetery.length - 1];
   return `<div class="panel birth">
-    <div class="egg"></div>
-    <h2>${d.generation ? "LA LIGNÉE ATTEND" : "DONNE-LUI LA VIE"}</h2>
-    <p class="muted">${d.generation ? `${esc(g?.name || "")} est mort. ${g?.last_words ? `Ses derniers mots : « ${esc(g.last_words)} »` : ""}` : "Un nouvel être va naître avec un capital, un seuil de mort et un loyer à payer. Il devra gagner de l'argent pour survivre."}</p>
-    <p class="small muted">Seuil de mort : <b>${eur(r.death_threshold)}</b> · loyer ${eur(r.rent_per_day)}/jour · réflexion toutes les ${r.tick_minutes} min${d.lessons.length ? ` · ${Math.min(8, d.lessons.length)} leçon(s) héritée(s)` : ""}</p>
-    <div class="row" style="justify-content:center;margin-top:18px">
-      <button class="btn primary" data-act="newgen" data-src="new">✦ ${S.mode === "paper" ? `Naissance avec ${eur(r.initial_capital, 0)} fictifs` : "Naissance avec de l'argent réel"}</button>
-      ${d.vault.balance > r.death_threshold ? `<button class="btn" data-act="newgen" data-src="vault">Naissance financée par le coffre (${eur(d.vault.balance)})</button>` : ""}
+    <h2>${d.generation ? "La lignée attend" : "Donne-lui la vie"}</h2>
+    <p class="muted" style="max-width:560px;margin:0 auto">${d.generation ? `${esc(g?.name || "")} est mort. ${g?.last_words ? `Ses derniers mots : « ${esc(g.last_words)} »` : ""}` : "Un nouvel être va naître avec un capital, un seuil de mort et un loyer à payer. Il devra gagner de l'argent pour survivre."}</p>
+    <p class="small muted">Seuil de mort ${eur(r.death_threshold)} · loyer ${eur(r.rent_per_day)}/jour · réflexion toutes les ${r.tick_minutes} min${d.lessons.length ? ` · ${Math.min(8, d.lessons.length)} leçon(s) héritée(s)` : ""}</p>
+    <div class="row" style="justify-content:center;margin-top:22px">
+      <button class="btn primary" data-act="newgen" data-src="new">${S.mode === "paper" ? `Naissance avec ${eur(r.initial_capital, 0)} fictifs` : "Naissance avec de l'argent réel"}</button>
+      ${d.vault.balance > r.death_threshold ? `<button class="btn" data-act="newgen" data-src="vault">Financer avec le coffre (${eur(d.vault.balance)})</button>` : ""}
     </div>
-    ${S.mode === "paper" && !d.config.claude.api_key && !d.demo ? `<p class="small" style="color:var(--warn);margin-top:16px">Aucune clé Claude : ajoute-la dans Connexions, ou active la démo hors-ligne dans Réglages pour voir l'application tourner.</p>` : ""}
+    ${S.mode === "paper" && !d.config.claude.api_key && !d.demo ? `<p class="small" style="color:var(--orange);margin-top:16px">Aucune clé Claude : ajoute-la dans Connexions, ou active la démo hors-ligne dans Réglages.</p>` : ""}
   </div>`;
 }
 function positionsTable(pos) {
@@ -199,14 +199,14 @@ function pressuresHtml(p) {
     palier: p.mission ? `objectif ${eur(p.mission.target)}` : "",
     loyer: eur(p.rent_now) + "/j", chute: eur(Math.max(0, p.peak - p.equity)) + " sous le record",
   };
-  return defs.map(d => { const v = Math.round((pr[d.key] || 0) * 100); return `<div class="meter" style="margin-top:10px"><div class="lbl"><span>${esc(d.label)} <span style="opacity:.7">· ${esc(det[d.key] || "")}</span></span><b style="color:${v >= 70 ? "var(--bad)" : v >= 35 ? "var(--warn)" : "var(--txt)"}">${v}</b></div><div class="bar stress" style="height:6px"><i style="width:${v}%"></i></div></div>`; }).join("")
-    + (p.idle_xp_lost > 0.5 ? `<p class="small" style="color:var(--warn);margin:10px 0 0">XP perdus à cause du cash dormant : ${nf(p.idle_xp_lost, 0)}</p>` : "");
+  return defs.map(d => { const v = Math.round((pr[d.key] || 0) * 100); return `<div class="meter" style="margin-top:10px"><div class="lbl"><span>${esc(d.label)} <span style="opacity:.7">· ${esc(det[d.key] || "")}</span></span><b style="color:${v >= 70 ? "var(--red-t)" : v >= 35 ? "var(--orange)" : "var(--txt)"}">${v}</b></div><div class="bar ${v >= 70 ? "hot" : v >= 35 ? "stress" : "calm"}"><i style="width:${v}%"></i></div></div>`; }).join("")
+    + (p.idle_xp_lost > 0.5 ? `<p class="small" style="color:var(--orange);margin:10px 0 0">XP perdus à cause du cash dormant : ${nf(p.idle_xp_lost, 0)}</p>` : "");
 }
 function statsKpis(p) {
   const st = p.stats || {};
   const vs = p.btc_perf == null ? null : p.my_perf - p.btc_perf;
   return `<div class="kpi"><div class="k">Taux de réussite</div><div class="v">${st.win_rate == null ? "—" : nf(st.win_rate, 0) + " %"}</div><div class="s">${st.wins || 0} gagnés · ${st.losses || 0} perdus</div></div>
-    <div class="kpi"><div class="k">Série en cours</div><div class="v" style="color:${st.streak_win ? "var(--ok)" : st.streak_win === false ? "var(--bad)" : "var(--txt)"}">${st.streak ? (st.streak_win ? "🔥 " : "") + st.streak + (st.streak_win ? " gagnés" : " perdus") : "—"}</div><div class="s">trades clôturés d'affilée</div></div>
+    <div class="kpi"><div class="k">Série en cours</div><div class="v" style="color:${st.streak_win ? "var(--green-t)" : st.streak_win === false ? "var(--red-t)" : "var(--txt)"}">${st.streak ? (st.streak_win ? "🔥 " : "") + st.streak + (st.streak_win ? " gagnés" : " perdus") : "—"}</div><div class="s">trades clôturés d'affilée</div></div>
     <div class="kpi"><div class="k">Meilleur trade</div><div class="v up">${st.best ? sgn(st.best.pnl, 2, " €") : "—"}</div><div class="s">${st.best ? esc(st.best.symbol) : "aucun trade clôturé"}</div></div>
     <div class="kpi"><div class="k">Face au BTC</div><div class="v ${vs == null ? "" : cls(vs)}">${vs == null ? "—" : sgn(vs, 1, " pts")}</div><div class="s">${vs == null ? "référence en attente" : vs >= 0 ? "il bat le Bitcoin" : "en retard sur le Bitcoin"}</div></div>`;
 }
@@ -214,27 +214,27 @@ function sparkSvg(v) {
   if (!v || v.length < 2) return "";
   const mn = Math.min(...v), mx = Math.max(...v), r = mx - mn || 1;
   const pts = v.map((y, i) => `${(i / (v.length - 1) * 80).toFixed(1)},${(22 - (y - mn) / r * 20).toFixed(1)}`).join(" ");
-  return `<svg class="spark" viewBox="0 0 80 24"><polyline points="${pts}" fill="none" stroke="${v[v.length - 1] >= v[0] ? "#3dffa8" : "#ff2d6f"}" stroke-width="1.5"/></svg>`;
+  return `<svg class="spark" viewBox="0 0 80 24"><polyline points="${pts}" fill="none" stroke="${v[v.length - 1] >= v[0] ? "var(--green)" : "var(--red)"}" stroke-width="1.5"/></svg>`;
 }
 function marketTable() {
   const m = S.d.market; if (!m.length) return `<div class="empty">Pas encore de données de marché.</div>`;
-  return `<div class="scroll"><table><tr><th>Actif</th><th>Prix €</th><th>24 h</th><th>7 j</th><th>Tendance</th></tr>
-  ${m.slice(0, 25).map(x => `<tr><td><b>${esc(x.symbol)}</b></td><td>${price(x.price_eur)}</td><td class="${cls(x.ch24h)}">${sgn(x.ch24h, 1)}</td><td class="${cls(x.ch7d)}">${sgn(x.ch7d, 1)}</td><td>${sparkSvg(x.spark)}</td></tr>`).join("")}</table></div>`;
+  return `<div class="scroll"><table><tr><th>Actif</th><th>Prix €</th><th>24 h</th><th>Tendance</th></tr>
+  ${m.slice(0, 25).map(x => `<tr><td><b>${esc(x.symbol)}</b></td><td>${price(x.price_eur)}</td><td class="${cls(x.ch24h)}">${sgn(x.ch24h, 1)}</td><td>${sparkSvg(x.spark)}</td></tr>`).join("")}</table></div>`;
 }
 const agentName = id => (S.d.agents.find(a => a.id === id) || {}).name || id || "";
 function feed(evs) {
   if (!evs.length) return `<div class="empty">Rien pour l'instant.</div>`;
-  const ico = { thought: "◈", trade: "⇄", death: "†", birth: "✦", rank: "▲", mission: "◎", spawn: "⊕", error: "!", message: "✉", vault: "▣", system: "·" };
-  return evs.map(e => `<div class="ev ${e.kind}"><div class="tm">${tfmt(e.t)}</div><div>${ico[e.kind] || "·"} ${e.agent && e.kind !== "thought" ? `<b>${esc(agentName(e.agent))}</b> · ` : ""}<span class="tx">${esc(e.kind === "thought" ? `${agentName(e.agent)} pense : ${e.text.slice(0, 260)}${e.text.length > 260 ? "…" : ""}` : e.text)}</span></div></div>`).join("");
+  return evs.map(e => `<div class="ev ${e.kind}"><div class="tm">${tfmt(e.t)}</div><div>${e.agent && e.kind !== "thought" ? `<b>${esc(agentName(e.agent))}</b> · ` : ""}<span class="tx">${esc(e.kind === "thought" ? `${agentName(e.agent)} pense : ${e.text.slice(0, 260)}${e.text.length > 260 ? "…" : ""}` : e.text)}</span></div></div>`).join("");
 }
 
 /* ------------------------------------------------------------------ graphique */
 function panelChart() {
   const p = prime();
-  return `<div class="panel"><h3>Courbe de vie
-    <span class="r row"><span class="legend"><span><i style="background:var(--cy)"></i>capital</span><span><i style="background:var(--vi)"></i>coffre</span><span><i style="background:var(--bad)"></i>seuil de mort</span></span>
-    ${["24h", "7j", "all"].map(r => `<button class="chip ${S.range === r ? "c" : ""}" data-range="${r}" style="background:none;cursor:pointer">${r === "all" ? "tout" : r}</button>`).join("")}</span></h3>
-    ${S.d.history.length ? `<div class="chart-wrap"><canvas id="chart"></canvas><div class="tip" id="tip"></div></div>` : `<div class="empty">La courbe apparaîtra après le premier réveil${p ? "" : " d'un bot"}.</div>`}</div>`;
+  return `<div class="panel"><h3>Capital
+    <span class="seg">${[["24h", "24 h"], ["7j", "7 j"], ["all", "Tout"]].map(([r, l]) => `<button class="${S.range === r ? "on" : ""}" data-range="${r}">${l}</button>`).join("")}</span></h3>
+    ${S.d.history.length ? `<div class="chart-wrap"><canvas id="chart"></canvas><div class="tip" id="tip"></div></div>
+    <div class="legend" style="margin-top:10px"><span><i style="background:var(--blue)"></i>Capital</span><span><i style="background:var(--red)"></i>Seuil de mort</span></div>`
+    : `<div class="empty">La courbe apparaîtra après le premier réveil${p ? "" : " d'un bot"}.</div>`}</div>`;
 }
 function drawChart(cv) {
   let h = S.d.history; if (!h.length) return;
@@ -244,35 +244,35 @@ function drawChart(cv) {
   const dpr = window.devicePixelRatio || 1, W = cv.clientWidth, H = cv.clientHeight;
   cv.width = W * dpr; cv.height = H * dpr;
   const c = cv.getContext("2d"); c.scale(dpr, dpr);
-  const pad = { l: 52, r: 12, t: 10, b: 24 };
+  const blue = css("--blue"), red = css("--red"), dim = css("--dim2"), grid = css("--fill2");
+  const pad = { l: 8, r: 56, t: 10, b: 26 };
   const vals = h.map(x => x[1]).concat([thr]);
   let mn = Math.min(...vals), mx = Math.max(...vals); const rg = (mx - mn) || 1; mn -= rg * .08; mx += rg * .08;
   const t0 = h[0][0], t1 = h[h.length - 1][0] || t0 + 1;
   const X = t => pad.l + (t - t0) / Math.max(1, t1 - t0) * (W - pad.l - pad.r);
   const Y = v => pad.t + (1 - (v - mn) / (mx - mn)) * (H - pad.t - pad.b);
-  c.font = "10px monospace"; c.fillStyle = "#7d8bab"; c.strokeStyle = "rgba(120,200,255,.08)";
-  for (let i = 0; i <= 4; i++) { const v = mn + (mx - mn) * i / 4, y = Y(v); c.beginPath(); c.moveTo(pad.l, y); c.lineTo(W - pad.r, y); c.stroke(); c.fillText(nf(v, 1) + "€", 4, y + 3); }
-  // stress (fond)
-  h.forEach((x, i) => { if (i && x[4] > 30) { c.fillStyle = `rgba(255,45,111,${(x[4] - 30) / 70 * .18})`; c.fillRect(X(h[i - 1][0]), pad.t, X(x[0]) - X(h[i - 1][0]) + 1, H - pad.t - pad.b); } });
-  // seuil
-  c.setLineDash([6, 5]); c.strokeStyle = "#ff2d6f"; c.lineWidth = 1.2; c.beginPath(); c.moveTo(pad.l, Y(thr)); c.lineTo(W - pad.r, Y(thr)); c.stroke(); c.setLineDash([]);
-  c.fillStyle = "#ff2d6f"; c.fillText("MORT " + nf(thr, 0) + "€", W - pad.r - 70, Y(thr) - 5);
-  // coffre (tracé seulement dans la zone visible)
-  c.save(); c.beginPath(); c.rect(pad.l, pad.t, W - pad.l - pad.r, H - pad.t - pad.b); c.clip();
-  c.strokeStyle = "#9b6bff"; c.lineWidth = 1.5; c.beginPath(); h.forEach((x, i) => i ? c.lineTo(X(x[0]), Y(x[3])) : c.moveTo(X(x[0]), Y(x[3]))); c.stroke(); c.restore();
-  // capital
-  const g = c.createLinearGradient(0, pad.t, 0, H - pad.b); g.addColorStop(0, "rgba(39,240,255,.28)"); g.addColorStop(1, "rgba(39,240,255,0)");
+  c.font = "11px " + css("--sans"); c.lineWidth = 1;
+  for (let i = 0; i <= 4; i++) {
+    const v = mn + (mx - mn) * i / 4, y = Y(v);
+    c.strokeStyle = grid; c.beginPath(); c.moveTo(pad.l, y); c.lineTo(W - pad.r, y); c.stroke();
+    c.fillStyle = dim; c.fillText(nf(v, 0) + " €", W - pad.r + 8, y + 4);
+  }
+  c.setLineDash([5, 5]); c.strokeStyle = red; c.lineWidth = 1.5; c.beginPath(); c.moveTo(pad.l, Y(thr)); c.lineTo(W - pad.r, Y(thr)); c.stroke(); c.setLineDash([]);
+  const g = c.createLinearGradient(0, pad.t, 0, H - pad.b);
+  g.addColorStop(0, blue + "33"); g.addColorStop(1, blue + "00");
   c.beginPath(); h.forEach((x, i) => i ? c.lineTo(X(x[0]), Y(x[1])) : c.moveTo(X(x[0]), Y(x[1])));
   c.lineTo(X(t1), H - pad.b); c.lineTo(X(t0), H - pad.b); c.closePath(); c.fillStyle = g; c.fill();
-  c.strokeStyle = "#27f0ff"; c.lineWidth = 2; c.shadowColor = "#27f0ff"; c.shadowBlur = 8; c.beginPath();
-  h.forEach((x, i) => i ? c.lineTo(X(x[0]), Y(x[1])) : c.moveTo(X(x[0]), Y(x[1]))); c.stroke(); c.shadowBlur = 0;
-  c.fillStyle = "#7d8bab"; c.fillText(tfmt(t0), pad.l, H - 6); const lt = tfmt(t1); c.fillText(lt, W - pad.r - c.measureText(lt).width, H - 6);
+  c.strokeStyle = blue; c.lineWidth = 2.5; c.lineJoin = "round"; c.beginPath();
+  h.forEach((x, i) => i ? c.lineTo(X(x[0]), Y(x[1])) : c.moveTo(X(x[0]), Y(x[1]))); c.stroke();
+  const lx = X(h[h.length - 1][0]), ly = Y(h[h.length - 1][1]);
+  c.fillStyle = blue; c.beginPath(); c.arc(lx, ly, 4, 0, Math.PI * 2); c.fill();
+  c.fillStyle = dim; c.fillText(tfmt(t0), pad.l, H - 6); const lt = tfmt(t1); c.fillText(lt, W - pad.r - c.measureText(lt).width, H - 6);
   const tip = $("#tip");
   cv.onmousemove = e => {
     const r = cv.getBoundingClientRect(), mxp = e.clientX - r.left;
     let best = h[0]; for (const x of h) if (Math.abs(X(x[0]) - mxp) < Math.abs(X(best[0]) - mxp)) best = x;
     tip.style.display = "block"; tip.style.left = Math.min(W - 170, Math.max(0, X(best[0]) + 10)) + "px"; tip.style.top = "10px";
-    tip.innerHTML = `${tfmt(best[0])}<br>capital <b>${eur(best[1])}</b><br>coffre ${eur(best[3])}<br>stress ${best[4]}/100`;
+    tip.innerHTML = `<span class="muted">${tfmt(best[0])}</span><br><b>${eur(best[1])}</b><br><span class="muted">stress ${best[4]}</span>`;
   };
   cv.onmouseleave = () => tip.style.display = "none";
 }
@@ -320,7 +320,7 @@ function vVault() {
   const rentTotal = d.agents.reduce((s, a) => s + a.rent_paid, 0);
   return `<div class="grid g2">
     <div class="panel"><h3>Coffre ${S.mode === "paper" ? "(fictif)" : "(réel)"}</h3>
-      <div class="orb-eq" style="color:var(--vi);text-shadow:0 0 18px rgba(155,107,255,.5)">${eur(v.balance)}</div>
+      <div class="hero-eq" style="font-size:48px">${eur(v.balance)}</div>
       <p class="muted small">Le loyer payé par le bot s'accumule ici, ainsi que ce qui reste quand il meurt. Le bot ne peut pas y toucher.</p>
       <div class="row" style="margin:16px 0">
         <button class="btn primary" data-act="reinvest" ${p && v.balance > 0 ? "" : "disabled"}>↺ Réinvestir dans le bot</button>
@@ -426,8 +426,13 @@ const RULES = [
 ];
 function vSettings() {
   const c = S.d.config, r = c.worlds[S.mode].rules, live = S.mode === "live";
+  const th = themePref();
   return `<div class="stack">
-  <div class="panel"><h3>Règles du monde ${live ? "RÉEL" : "SIMULATION"} <span class="r small muted">change de monde en haut pour régler l'autre</span></h3>
+  <div class="panel"><h3>Apparence</h3>
+    <div class="spread"><div><div style="font-weight:600">Thème</div><div class="small muted">Enregistré sur cet appareil.</div></div>
+    <span class="seg" role="group" aria-label="Thème">${[["light", "Clair"], ["dark", "Sombre"], ["auto", "Automatique"]].map(([k, l]) => `<button data-theme-set="${k}" class="${th === k ? "on" : ""}">${l}</button>`).join("")}</span></div>
+  </div>
+  <div class="panel"><h3>Règles du monde ${live ? "Réel" : "Simulation"} <span class="r small muted">change de monde en haut pour régler l'autre</span></h3>
     <div class="form-grid">${RULES.map(([k, l, h]) => `<div class="field"><label>${l}</label><input type="number" step="any" data-path="worlds.${S.mode}.rules.${k}" value="${r[k] ?? ""}"><span class="hint">${h}</span></div>`).join("")}
       <div class="field"><label>Paliers (% au-dessus du capital de naissance)</label><input type="text" data-path="worlds.${S.mode}.rules.palier_steps" value="${esc(r.palier_steps || "")}"><span class="hint">Séparés par des virgules. La deadline s'allonge à chaque palier.</span></div></div>
     <div class="row" style="margin-top:14px;gap:22px">
@@ -440,7 +445,7 @@ function vSettings() {
   </div>
   ${live ? `<div class="panel ${c.worlds.live.armed ? "danger" : ""}"><h3>Armement du mode réel</h3>
     <div class="notice red"><b>Ici, le bot passe de vrais ordres avec ton argent.</b> Un bot autonome peut tout perdre rapidement, surtout sur les memecoins. N'alloue que ce que tu acceptes de perdre. Vérifie d'abord qu'il survit plusieurs semaines en simulation. Utilise des clés sans droit de retrait.</div>
-    <p>Statut : <b style="color:${c.worlds.live.armed ? "var(--bad)" : "var(--warn)"}">${c.worlds.live.armed ? "ARMÉ" : "désarmé"}</b></p>
+    <p>Statut : <b style="color:${c.worlds.live.armed ? "var(--red-t)" : "var(--orange)"}">${c.worlds.live.armed ? "Armé" : "Désarmé"}</b></p>
     ${c.worlds.live.armed ? `<button class="btn" data-act="disarm">Désarmer (met le bot en pause)</button>` : `<div class="field" style="max-width:420px"><label>Pour armer, tape : <b>${esc(S.d.arm_phrase)}</b></label><input id="arm-phrase"></div><div class="row" style="margin-top:10px"><button class="btn danger" data-act="arm">Armer le mode réel</button></div>`}
   </div>` : `<div class="panel"><h3>Zone de danger</h3><p class="small muted">Efface tout le monde Simulation (bots, coffre, historique, cimetière). Les connexions sont conservées.</p><button class="btn danger" data-act="reset">Réinitialiser la simulation</button></div>`}
   </div>`;
@@ -468,8 +473,9 @@ async function saveForm() {
 
 /* ------------------------------------------------------------------ évènements */
 document.addEventListener("click", async e => {
-  const t = e.target.closest("[data-mode],[data-tab],[data-act],[data-test],[data-save],[data-filter],[data-range]");
+  const t = e.target.closest("[data-mode],[data-tab],[data-act],[data-test],[data-save],[data-filter],[data-range],[data-theme-set]");
   if (!t) return;
+  if (t.dataset.themeSet) { applyTheme(t.dataset.themeSet); t.parentElement.querySelectorAll("button").forEach(b => b.classList.toggle("on", b === t)); return; }
   if (t.dataset.mode) { S.mode = t.dataset.mode; localStorage.setItem("nova.mode", S.mode); S.formKey = ""; S.d = null; $("#main").innerHTML = ""; return poll(); }
   if (t.dataset.tab) { S.tab = t.dataset.tab; S.formKey = ""; window.scrollTo(0, 0); return render(); }
   if (t.dataset.filter) { S.filter = t.dataset.filter; return render(); }
