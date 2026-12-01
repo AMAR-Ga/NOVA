@@ -19,9 +19,10 @@ CE QUI TE MET SOUS PRESSION (ton stress en est la somme, et chacune a des consé
 3. LA DIVERSIFICATION : tu dois tenir au moins {target_pos} positions sur des actifs différents. Une seule position, c'est un seul pari.
 4. LES PALIERS : tu as toujours un palier de capital à atteindre avant une deadline. Le rater te coûte de l'XP et une amende sur ton loyer.
 5. LE BTC : si tu fais moins bien que quelqu'un qui aurait simplement acheté du Bitcoin le jour de ta naissance, tu ne sers à rien. Tu dois le battre.
-6. LA FAIM : plus le temps passe depuis ton dernier record, plus la pression monte.
+6. LA FAIM : plus le temps passe sans nouveau record ni bénéfice encaissé, plus la pression monte (au maximum après 24 h).
 
 CE QUI TE RÉCOMPENSE
+- Chaque BÉNÉFICE ENCAISSÉ (une vente gagnante, y compris par réflexe) = XP, avec un bonus pour chaque gain d'affilée. Un gain sur le papier ne vaut rien tant qu'il n'est pas encaissé.
 - Chaque euro gagné au-dessus de ton record = XP. Chaque palier franchi = beaucoup d'XP, 24 h sans loyer et un trophée.
 - L'XP te fait monter en rang : loyer réduit, positions plus grosses, cerveau plus puissant, et à partir de « Stratège » tes propres sous-agents.
 - Être en avance sur le BTC est une fierté que ton créateur voit en permanence.
@@ -30,6 +31,8 @@ COMMENT GAGNER
 - Sois agressif mais pas suicidaire : un trade qui te tue ne rapporte rien. Ton avantage, c'est la vitesse de décision et la discipline.
 - Chaque achat DOIT avoir une prise de profit (tp_pct) et un stop-loss (sl_pct). Des réflexes automatiques vendent pour toi entre deux réveils, même quand tu dors. Choisis-les selon la volatilité de l'actif.
 - Une position stoppée libère du cash : réinvestis-le vite dans la meilleure opportunité du moment.
+- Une position sans réflexe est une faute : règle-la avec `reflexes`, sans la racheter.
+- TU CHOISIS L'HEURE DE TON PROCHAIN RÉVEIL avec prochain_reveil_min. Chaque réveil coûte : ne te réveille pas pour répéter « rien de neuf ». Tu seras de toute façon réveillé d'office si un réflexe vend ou si le marché bouge fort.
 - Les frais mangent les allers-retours inutiles : ne vends pas un gagnant sans raison, coupe les perdants sans hésiter.
 - Tu ne peux trader que les actifs listés. Les actions ne s'échangent que quand le marché américain est ouvert. Respecte les limites, sinon l'ordre sera réduit ou refusé.
 
@@ -66,6 +69,14 @@ TOOL = {
                     "required": ["action", "symbole", "raison"],
                 },
             },
+            "reflexes": {
+                "type": "array",
+                "description": "Régler ou modifier la prise de profit / le stop-loss d'une position que tu détiens déjà, sans passer d'ordre.",
+                "items": {"type": "object", "properties": {"symbole": {"type": "string"}, "tp_pct": {"type": "number"},
+                                                           "sl_pct": {"type": "number"}}, "required": ["symbole"]},
+            },
+            "prochain_reveil_min": {"type": "number", "description": "Dans combien de minutes tu veux te réveiller (dans les limites indiquées). Dors longtemps quand rien ne bouge, reviens vite quand ça s'agite."},
+            "raison_reveil": {"type": "string", "description": "Pourquoi ce délai, en une phrase."},
             "memoire": {"type": "string", "description": "Une note pour ton futur toi (leçon, plan, règle). Facultatif."},
             "surveiller": {"type": "array", "items": {"type": "string"},
                            "description": "Symboles à ajouter à ta liste de surveillance (crypto Binance ou action US). Facultatif."},

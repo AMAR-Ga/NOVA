@@ -168,7 +168,8 @@ class Engine:
         p["diversif"] = min(1, max(0, (tp - len(a["positions"])) / tp))
         mine, btc = self.btc_perf(w, a)
         p["btc"] = 0.0 if btc is None else min(1, max(0, (btc - mine) / 5))
-        p["faim"] = min(1, max(0, (w["clock"] - a.get("last_record", a["born"])) / (2 * DAY)))
+        last_gain = max(a.get("last_record", a["born"]), a.get("last_gain", 0))
+        p["faim"] = min(1, max(0, (w["clock"] - last_gain) / DAY))
         p["chute"] = min(1, max(0, (a["peak"] - eq) / max(1e-6, a["peak"]) * 4))
         a["pressures"] = {k: round(v, 3) for k, v in p.items()}
         total = sum(p[k] * wgt for k, _, wgt in self.PRESSURES) + (0.35 if margin < span * 0.15 else 0)
@@ -294,6 +295,7 @@ class Engine:
             if not self.W(mode)["running"]:
                 raise ValueError("Le bot est en pause.")
         self.W(mode)["last_tick_real"] = 0
+        self.W(mode)["next_wake_real"] = 0
         self.wake[mode].set()
 
     def fund(self, mode, amount):
@@ -366,14 +368,32 @@ class Engine:
             self.save()
 
     # ================================================================ boucle
+    def due_time(self, mode, cfg=None):
+        """Heure réelle du prochain réveil : celle choisie par le bot, sinon la fréquence par défaut."""
+        cfg = cfg or self.cfg.get()
+        w = self.W(mode)
+        if mode == "paper" and cfg["market"].get("offline_demo"):
+            return w["last_tick_real"] + DEMO_TICK_SECONDS
+        if w.get("next_wake_real"):
+            return w["next_wake_real"]
+        return w["last_tick_real"] + max(1, cfg["worlds"][mode]["rules"]["tick_minutes"]) * 60
+
+    def force_wake(self, mode, within_seconds, reason):
+        w = self.W(mode)
+        target = time.time() + within_seconds
+        if self.due_time(mode) > target:
+            with self.lock:
+                w["next_wake_real"] = target
+                w["wake_reason"] = reason
+                self.event(w, "system", f"Réveil anticipé : {reason}")
+            self.wake[mode].set()
+
     def _loop(self, mode):
         while True:
             try:
                 cfg = self.cfg.get()
                 w = self.W(mode)
-                demo = mode == "paper" and cfg["market"].get("offline_demo")
-                period = DEMO_TICK_SECONDS if demo else max(1, cfg["worlds"][mode]["rules"]["tick_minutes"]) * 60
-                due = w["last_tick_real"] + period
+                due = self.due_time(mode, cfg)
                 if w["running"] and time.time() >= due:
                     self.tick(mode)
                     continue
@@ -423,6 +443,10 @@ class Engine:
             self.pause(mode, "Le mode réel a été désarmé.")
             return
 
+        with self.lock:
+            w["next_wake_real"] = None
+            w["planned_sleep"] = None
+
         # ---- 1. broker et actifs négociables
         try:
             broker = self._broker(mode, cfg)
@@ -465,7 +489,8 @@ class Engine:
                 elapsed = 3600.0
             else:
                 last = w["last_tick_real"] or now_real
-                elapsed = min(now_real - last, rules["tick_minutes"] * 60 * 2)
+                planned = max(rules["tick_minutes"] * 60, w.get("planned_sleep") or 0)
+                elapsed = min(now_real - last, planned * 2)
             w["clock"] += elapsed
             w["tick_count"] += 1
             if "BTC" in snap["assets"]:
@@ -555,7 +580,7 @@ class Engine:
         with self.lock:
             p = self.prime(w)
             w["history"].append([w["clock"], round(self.total_equity(w), 4), round(self.equity(p), 4) if p else 0,
-                                 round(w["vault"]["balance"], 4), p["stress"] if p else 100])
+                                 round(w["vault"]["balance"], 4), p["stress"] if p else 100, time.time()])
             if len(w["history"]) > 4000:
                 w["history"] = w["history"][:2000:2] + w["history"][2000:]
 
@@ -579,6 +604,25 @@ class Engine:
         except ValueError:
             steps = []
         return steps or [5, 10, 20, 35, 50, 75, 100, 150, 200, 300, 500, 900]
+
+    def _reward_profit(self, w, a, pnl, sym, rules):
+        """Récompense un bénéfice encaissé (pas seulement un nouveau record), avec bonus de série."""
+        xp = pnl * rules.get("profit_xp_per_eur", 15)
+        st = self.trade_stats(w, a["id"])
+        bonus = 0
+        if st["streak_win"] and st["streak"] >= 2:
+            bonus = min(50, rules.get("streak_xp_bonus", 10) * (st["streak"] - 1))
+        a["last_gain"] = w["clock"]
+        a["profit_xp"] = a.get("profit_xp", 0) + xp + bonus
+        target = a
+        if a["kind"] == "agent":
+            parent = w["agents"].get(a["parent"] or "")
+            target = parent if parent and parent["alive"] else None
+            xp, bonus = xp * 0.25, bonus * 0.25
+        if target:
+            self._add_xp(w, target, xp + bonus)
+        self.event(w, "rank", f"Bénéfice encaissé sur {sym} : +{pnl:.2f} € → +{xp + bonus:.0f} XP"
+                   + (f" (dont {bonus:.0f} de bonus pour {st['streak']} gains d'affilée)" if bonus else "") + ".", a["id"])
 
     def _missions(self, w, a, eq, rules):
         steps = self.palier_steps(rules)
@@ -652,8 +696,7 @@ class Engine:
         if not self.tick_locks[mode].acquire(blocking=False):
             return
         try:
-            held = {s: p["type"] for a in self.alive_agents(w) for s, p in a["positions"].items()
-                    if p.get("tp_pct") or p.get("sl_pct")}
+            held = {s: p["type"] for a in self.alive_agents(w) for s, p in a["positions"].items()}
             if not held:
                 return
             snap = self.snaps.get(mode) or {}
@@ -668,9 +711,16 @@ class Engine:
             fired = self._reflexes(w, broker, snap2, prices, rules)
             if fired:
                 # du cash vient d'être libéré : le bot se réveille dans les 2 minutes pour le réinvestir
-                period = rules["tick_minutes"] * 60
-                w["last_tick_real"] = min(w["last_tick_real"], time.time() - period + 120)
-                self.wake[mode].set()
+                self.force_wake(mode, 120, "un réflexe a vendu, du cash est à réinvestir")
+            else:
+                limit = rules.get("wake_move_pct", 5)
+                for a in self.alive_agents(w):
+                    for sym, p in a["positions"].items():
+                        ref, px = p.get("think_price"), prices.get(sym)
+                        if ref and px and abs(px / ref - 1) * 100 >= limit:
+                            self.force_wake(mode, 60, f"{sym} a bougé de {(px / ref - 1) * 100:+.1f} % depuis sa dernière pensée")
+                            p["think_price"] = px
+                            break
             self.save()
         except Exception as e:
             with self.lock:
@@ -760,7 +810,7 @@ class Engine:
         pr = a.get("pressures", {})
         expo = self.exposure_pct(a, eq)
         mine, btc = self.btc_perf(w, a)
-        hours_no_record = (w["clock"] - a.get("last_record", a["born"])) / 3600
+        hours_no_record = (w["clock"] - max(a.get("last_record", a["born"]), a.get("last_gain", 0))) / 3600
         L.append("TES PRESSIONS (0 = calme, 100 = insupportable) :")
         labels = {k: lbl for k, lbl, _ in self.PRESSURES}
         details = {
@@ -770,7 +820,7 @@ class Engine:
             "diversif": f"{len(a['positions'])} position(s) (objectif ≥ {rules.get('target_positions', 3)})",
             "btc": (f"toi {mine:+.2f} % depuis ta naissance vs BTC {btc:+.2f} % → "
                     + ("tu le BATS" if mine >= btc else f"tu as {btc - mine:.2f} points de RETARD")) if btc is not None else "référence indisponible",
-            "faim": f"{hours_no_record:.1f} h sans nouveau record",
+            "faim": f"{hours_no_record:.1f} h sans nouveau record ni bénéfice encaissé",
             "palier": "voir objectif ci-dessous", "loyer": f"{rent:.2f} €/jour", "chute": f"{(a['peak'] - eq):.2f} € sous ton record",
         }
         for k, lbl, _ in self.PRESSURES:
@@ -797,6 +847,14 @@ class Engine:
                 for c in kids:
                     L.append(f"  [{c['id']}] {c['name']} — « {c['strategy']} » — valeur {self.equity(c, snap):.2f} € "
                              f"(alloué {c['allocated']:.2f} €, seuil {c['threshold']:.2f} €)")
+        if a["kind"] == "prime":
+            L.append(f"RÉVEIL : tu choisis quand tu te réveilles (prochain_reveil_min, entre {rules.get('wake_min_minutes', 5)} et "
+                     f"{rules.get('wake_max_minutes', 240)} min). Chaque réveil coûte un appel à ton cerveau"
+                     + (" — que TU paies" if cfg["claude"].get("bot_pays_brain") else "")
+                     + f". Tu seras réveillé d'office si un réflexe vend, si une position bouge de plus de {rules.get('wake_move_pct', 5)} %, "
+                     "ou 30 min avant la deadline de ton palier.")
+            if w.get("wake_minutes"):
+                L.append(f"La dernière fois, tu avais choisi de dormir {w['wake_minutes']} min" + (f" (« {w.get('wake_reason')} »)" if w.get("wake_reason") else "") + ".")
         L.append(f"Défaut si tu ne précises rien à l'achat : TP +{rules.get('default_tp_pct', 12)} %, SL −{rules.get('default_sl_pct', 7)} %.")
         L.append(f"LIMITES : position max {self.max_pos_pct(rules, a)} % de ta valeur par actif, ordre max {rules['max_order_eur']:.2f} €, "
                  f"ordre min {'5' if 'binance' in cfg['worlds'][w['mode']]['broker'] and not snap.get('offline') else '1'} €. "
@@ -806,7 +864,8 @@ class Engine:
             px = snap["assets"].get(s, {}).get("price_eur", p.get("last_price_eur", p["avg_price_eur"]))
             L.append(f"  {s} ({p['type']}) qté {p['qty']:.6g} | prix moyen {fmt_price(p['avg_price_eur'])} € | actuel {fmt_price(px)} € | "
                      f"valeur {p['qty'] * px:.2f} € | P&L {(px / p['avg_price_eur'] - 1) * 100:+.2f} %"
-                     + (f" | réflexes TP +{p['tp_pct']:g} % / SL −{p['sl_pct']:g} %" if p.get("tp_pct") else " | AUCUN réflexe"))
+                     + (f" | réflexes TP +{p['tp_pct']:g} % / SL −{p['sl_pct']:g} %" if p.get("tp_pct")
+                        else " | AUCUN réflexe : ajoute-les avec `reflexes`, sans racheter"))
         if a["last_order_errors"]:
             L.append("ORDRES REFUSÉS AU CYCLE PRÉCÉDENT : " + " ; ".join(a["last_order_errors"]))
         if a["memory"]:
@@ -888,8 +947,11 @@ class Engine:
             a["mood"] = (d.get("humeur") or "")[:40]
             a["last_thought"] = d.get("pensee") or ""
             summary = ", ".join(f"{o.get('action')} {o.get('symbole')}" for o in orders) or "aucun ordre"
+            wk = d.get("prochain_reveil_min")
             self.event(w, "thought", a["last_thought"], a["id"],
-                       {"mood": a["mood"], "orders": summary, "model": model, "stress": a["stress"]})
+                       {"mood": a["mood"], "orders": summary, "model": model, "stress": a["stress"],
+                        "wake": wk if (a["kind"] == "prime" and not demo) else None,
+                        "wake_reason": (d.get("raison_reveil") or "")[:200]})
             if d.get("memoire"):
                 a["memory"].append(d["memoire"][:300])
                 a["memory"] = a["memory"][-30:]
@@ -917,6 +979,49 @@ class Engine:
                 self._sell(w, a, sym, part, broker, snap, o.get("raison", ""), rules)
             for o in buys:
                 self._buy(w, a, o, broker, snap, rules, cfg)
+
+        # modifier les réflexes de positions existantes, sans passer d'ordre
+        for r in (d.get("reflexes") or [])[:20]:
+            sym = str(r.get("symbole", "")).upper().strip()
+            p = a["positions"].get(sym)
+            if not p:
+                a["last_order_errors"].append(f"réflexes {sym} : aucune position")
+                continue
+            try:
+                if r.get("tp_pct") is not None:
+                    p["tp_pct"] = round(min(300, max(1, float(r["tp_pct"]))), 2)
+                if r.get("sl_pct") is not None:
+                    p["sl_pct"] = round(min(40, max(1, float(r["sl_pct"]))), 2)
+            except (TypeError, ValueError):
+                a["last_order_errors"].append(f"réflexes {sym} : valeurs invalides")
+                continue
+            with self.lock:
+                self.event(w, "trade", f"Réflexes de {sym} réglés : TP +{p.get('tp_pct', 0):g} %, SL −{p.get('sl_pct', 0):g} %.", a["id"])
+        # prix de référence pour détecter un mouvement brutal avant le prochain réveil
+        for sym, p in a["positions"].items():
+            if sym in snap["assets"]:
+                p["think_price"] = snap["assets"][sym]["price_eur"]
+
+        # le bot principal choisit l'heure de son prochain réveil
+        if a["kind"] == "prime" and not demo and d.get("prochain_reveil_min") is not None:
+            try:
+                mins = float(d["prochain_reveil_min"])
+            except (TypeError, ValueError):
+                mins = rules["tick_minutes"]
+            lo, hi = rules.get("wake_min_minutes", 5), rules.get("wake_max_minutes", 240)
+            mins = min(hi, max(lo, mins))
+            note = ""
+            m = a.get("mission")
+            if m and m.get("status") == "active":
+                left_min = (m["deadline"] - w["clock"]) / 60 - 30
+                if left_min < mins:
+                    mins = max(lo, left_min)
+                    note = " (raccourci : deadline du palier proche)"
+            with self.lock:
+                w["next_wake_real"] = time.time() + mins * 60
+                w["planned_sleep"] = mins * 60
+                w["wake_reason"] = (str(d.get("raison_reveil") or "")[:200]) + note
+                w["wake_minutes"] = round(mins)
 
         if a["kind"] == "prime":
             if d.get("rappeler_agent"):
@@ -1006,7 +1111,7 @@ class Engine:
                 a["positions"][sym] = {"qty": f["qty"], "avg_price_eur": amt_final / f["qty"], "type": x["type"],
                                        "opened": w["clock"], "last_price_eur": x["price_eur"]}
             a["positions"][sym]["tp_pct"], a["positions"][sym]["sl_pct"] = tp, sl
-            t = {"t": w["clock"], "agent": a["id"], "side": "ACHAT", "symbol": sym, "qty": f["qty"], "price_eur": f["price_eur"],
+            t = {"t": w["clock"], "real": time.time(), "agent": a["id"], "side": "ACHAT", "symbol": sym, "qty": f["qty"], "price_eur": f["price_eur"],
                  "eur": amt_final, "fee": f["fee_eur"], "pnl": None, "reason": (o.get("raison") or "")[:200], "ref": f["ref"]}
             self._log_trade(w, t)
             self.event(w, "trade", f"ACHAT {sym} — {amt_final:.2f} € à {fmt_price(f['price_eur'])} € (TP +{tp:g} %, SL −{sl:g} %). {t['reason']}", a["id"])
@@ -1038,10 +1143,13 @@ class Engine:
             p["qty"] -= sold
             if part >= 0.999 or p["qty"] * price < 0.01:
                 del a["positions"][sym]
-            t = {"t": w["clock"], "agent": a["id"], "side": "VENTE", "symbol": sym, "qty": sold, "price_eur": f["price_eur"],
-                 "eur": proceeds, "fee": f["fee_eur"], "pnl": pnl, "reason": (reason or "")[:200], "ref": f["ref"]}
+            t = {"t": w["clock"], "real": time.time(), "agent": a["id"], "side": "VENTE", "symbol": sym, "qty": sold,
+                 "price_eur": f["price_eur"], "eur": proceeds, "fee": f["fee_eur"], "pnl": pnl,
+                 "reason": (reason or "")[:200], "ref": f["ref"]}
             self._log_trade(w, t)
             self.event(w, "trade", f"VENTE {sym} — {proceeds:.2f} € ({pnl:+.2f} €). {t['reason']}", a["id"])
+            if pnl > 0.005:
+                self._reward_profit(w, a, pnl, sym, rules or self.rules(w["mode"]))
 
     def _log_trade(self, w, t):
         w["trades"].append(t)
@@ -1095,7 +1203,8 @@ class Engine:
             "prime_id": w["prime_id"], "agents": agents, "vault": w["vault"], "history": w["history"][-1500:],
             "events": w["events"][-250:], "trades": w["trades"][-150:], "cemetery": w["cemetery"], "lessons": w["lessons"],
             "clock": w["clock"], "tick_count": w["tick_count"], "api_usage": w["api_usage"],
-            "next_tick_in": max(0, w["last_tick_real"] + period - time.time()) if w["running"] else None,
+            "next_tick_in": max(0, self.due_time(mode, cfg) - time.time()) if w["running"] else None,
+            "wake_reason": w.get("wake_reason") or "", "wake_minutes": w.get("wake_minutes"),
             "busy": self.busy[mode], "demo": bool(demo), "market": market,
             "stocks_open": snap["stocks_open"] if snap else None, "eurusd": snap["eurusd"] if snap else None,
             "total_equity": sum(a["equity"] for a in agents if a["alive"]), "day_start_equity": w["day_start_equity"],

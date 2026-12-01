@@ -151,8 +151,9 @@ function vDash() {
   </section>
   <section class="row2" style="margin-top:16px">
     <div class="wide panel">
-      <h3>Ce que pense ${esc(p.name)} <span class="r">${last ? `${tfmt(last.t)} · ${esc(last.data?.model || "")}` : ""}</span></h3>
+      <h3>Ce que pense ${esc(p.name)} <span class="r">${last ? `${tfmt(last.real || last.t)} · ${esc(last.data?.model || "")}` : ""}</span></h3>
       ${last ? `<p class="thought">« ${esc(last.text)} »</p><p class="small muted" style="margin:10px 0 0">Décision : ${esc(last.data?.orders || "")}</p>` : `<div class="empty">Pas encore de pensée. ${d.running ? "Premier réveil imminent." : "Réveille-le."}</div>`}
+      ${d.running && d.wake_minutes ? `<p class="small muted" style="margin:6px 0 0">Prochain réveil choisi : dans ${dur(d.next_tick_in || 0)}${d.wake_reason ? ` · « ${esc(d.wake_reason)} »` : ""}</p>` : ""}
       ${msg ? `<div class="notice blue" style="margin-top:14px"><b>Message pour toi :</b> ${esc(msg.text)}</div>` : ""}
       <div style="margin-top:18px">${positionsTable(p.positions)}</div>
     </div>
@@ -224,7 +225,7 @@ function marketTable() {
 const agentName = id => (S.d.agents.find(a => a.id === id) || {}).name || id || "";
 function feed(evs) {
   if (!evs.length) return `<div class="empty">Rien pour l'instant.</div>`;
-  return evs.map(e => `<div class="ev ${e.kind}"><div class="tm">${tfmt(e.t)}</div><div>${e.agent && e.kind !== "thought" ? `<b>${esc(agentName(e.agent))}</b> · ` : ""}<span class="tx">${esc(e.kind === "thought" ? `${agentName(e.agent)} pense : ${e.text.slice(0, 260)}${e.text.length > 260 ? "…" : ""}` : e.text)}</span></div></div>`).join("");
+  return evs.map(e => `<div class="ev ${e.kind}"><div class="tm">${tfmt(e.real || e.t)}</div><div>${e.agent && e.kind !== "thought" ? `<b>${esc(agentName(e.agent))}</b> · ` : ""}<span class="tx">${esc(e.kind === "thought" ? `${agentName(e.agent)} pense : ${e.text.slice(0, 260)}${e.text.length > 260 ? "…" : ""}` : e.text)}</span></div></div>`).join("");
 }
 
 /* ------------------------------------------------------------------ graphique */
@@ -237,9 +238,9 @@ function panelChart() {
     : `<div class="empty">La courbe apparaîtra après le premier réveil${p ? "" : " d'un bot"}.</div>`}</div>`;
 }
 function drawChart(cv) {
-  let h = S.d.history; if (!h.length) return;
+  let h = S.d.history.map(x => [x[5] || x[0], x[1], x[2], x[3], x[4]]); if (!h.length) return;
   const span = { "24h": 86400, "7j": 7 * 86400 }[S.range];
-  if (span) { const t0 = h[h.length - 1][0] - span; h = h.filter(x => x[0] >= t0); if (h.length < 2) h = S.d.history.slice(-2); }
+  if (span) { const t0 = h[h.length - 1][0] - span; h = h.filter(x => x[0] >= t0); if (h.length < 2) h = S.d.history.slice(-2).map(x => [x[5] || x[0], x[1], x[2], x[3], x[4]]); }
   const p = prime(), thr = p ? p.threshold : S.d.config.worlds[S.mode].rules.death_threshold;
   const dpr = window.devicePixelRatio || 1, W = cv.clientWidth, H = cv.clientHeight;
   cv.width = W * dpr; cv.height = H * dpr;
@@ -284,7 +285,7 @@ function vAgents() {
   return `<div class="grid g2">${ag.length ? ag.map(agentCard).join("") : `<div class="panel"><div class="empty">Aucun agent vivant.</div></div>`}</div>
   <div class="panel" style="margin-top:16px"><h3>Échelle des récompenses</h3>
    <table><tr><th>Rang</th><th>XP</th><th>Loyer</th><th>Position max</th><th>Cerveau</th><th>Sous-agents</th></tr>${ranks}</table>
-   <p class="small muted">XP : +20 par euro gagné au-dessus du record, +100 à +600 par palier franchi, −75 par palier raté, et des XP perdus chaque heure où trop de cash dort. Un sous-agent rapporte 25 % de ses gains en XP à son parent.</p></div>`;
+   <p class="small muted">XP : +15 par euro de bénéfice encaissé (bonus pour les gains d'affilée), +20 par euro gagné au-dessus du record, +100 à +600 par palier franchi, −75 par palier raté, et des XP perdus chaque heure où trop de cash dort. Un sous-agent rapporte 25 % de ses gains en XP à son parent.</p></div>`;
 }
 function agentCard(a) {
   return `<div class="agent ${a.alive ? "" : "dead"}">
@@ -304,14 +305,14 @@ function vJournal() {
   const d = S.d, kinds = { all: "Tout", thought: "Pensées", trade: "Ordres", mission: "Missions", rank: "Rangs", spawn: "Agents", message: "Messages", error: "Erreurs", death: "Morts" };
   const evs = d.events.filter(e => S.filter === "all" || e.kind === S.filter).reverse();
   const full = evs.map(e => e.kind === "thought"
-    ? `<div class="ev thought"><div class="tm">${tfmt(e.t)}</div><div><b>${esc(agentName(e.agent))}</b> <span class="chip w">${esc(e.data?.mood || "")}</span> <span class="chip">stress ${e.data?.stress ?? "?"}</span> <span class="chip c">${esc(e.data?.model || "")}</span><div class="thought small" style="margin-top:8px">${esc(e.text)}</div><div class="small muted" style="margin-top:6px">Décision : ${esc(e.data?.orders || "")}</div></div></div>`
+    ? `<div class="ev thought"><div class="tm">${tfmt(e.real || e.t)}</div><div><b>${esc(agentName(e.agent))}</b> <span class="chip w">${esc(e.data?.mood || "")}</span> <span class="chip">stress ${e.data?.stress ?? "?"}</span> <span class="chip c">${esc(e.data?.model || "")}</span><div class="thought small" style="margin-top:8px">${esc(e.text)}</div><div class="small muted" style="margin-top:6px">Décision : ${esc(e.data?.orders || "")}</div></div></div>`
     : feed([e])).join("");
   const tr = d.trades.slice().reverse();
   return `<div class="grid g2"><div class="panel"><h3>Journal de bord</h3>
     <div class="filters">${Object.entries(kinds).map(([k, v]) => `<button data-filter="${k}" class="${S.filter === k ? "on" : ""}">${v}</button>`).join("")}</div>
     <div class="feed" style="max-height:75vh;overflow:auto">${full || `<div class="empty">Rien ici.</div>`}</div></div>
     <div class="panel"><h3>Historique des ordres <span class="r small">${tr.length}</span></h3><div style="max-height:80vh;overflow:auto">
-    ${tr.length ? `<table><tr><th>Quand</th><th>Agent</th><th>Ordre</th><th>Montant</th><th>Prix</th><th>Résultat</th></tr>${tr.map(t => `<tr title="${esc(t.reason)}"><td>${tfmt(t.t)}</td><td>${esc(agentName(t.agent))}</td><td class="${t.side === "ACHAT" ? "up" : "down"}">${t.side} ${esc(t.symbol)}</td><td>${eur(t.eur)}</td><td>${price(t.price_eur)}</td><td class="${t.pnl == null ? "" : cls(t.pnl)}">${t.pnl == null ? "—" : eur(t.pnl)}</td></tr>`).join("")}</table>` : `<div class="empty">Aucun ordre.</div>`}</div></div></div>`;
+    ${tr.length ? `<table><tr><th>Quand</th><th>Agent</th><th>Ordre</th><th>Montant</th><th>Prix</th><th>Résultat</th></tr>${tr.map(t => `<tr title="${esc(t.reason)}"><td>${tfmt(t.real || t.t)}</td><td>${esc(agentName(t.agent))}</td><td class="${t.side === "ACHAT" ? "up" : "down"}">${t.side} ${esc(t.symbol)}</td><td>${eur(t.eur)}</td><td>${price(t.price_eur)}</td><td class="${t.pnl == null ? "" : cls(t.pnl)}">${t.pnl == null ? "—" : eur(t.pnl)}</td></tr>`).join("")}</table>` : `<div class="empty">Aucun ordre.</div>`}</div></div></div>`;
 }
 
 /* ------------------------------------------------------------------ coffre */
@@ -408,7 +409,7 @@ const RULES = [
   ["initial_capital", "Capital de naissance (€)", "Montant par défaut d'une nouvelle génération."],
   ["death_threshold", "Seuil de mort (€)", "En dessous, le bot meurt."],
   ["rent_per_day", "Loyer par jour (€)", "Prélevé en continu et versé dans le coffre."],
-  ["tick_minutes", "Réflexion toutes les (min)", "Chaque réveil = 1 appel à Claude par agent."],
+  ["tick_minutes", "Réveil par défaut (min)", "Si le bot ne choisit pas lui-même. 1 réveil = 1 appel à Claude par agent."],
   ["max_position_pct", "Position max par actif (%)", "Avant le bonus de rang."],
   ["max_order_eur", "Ordre max (€)", "Garde-fou par ordre."],
   ["max_daily_loss_pct", "Perte journalière max (%)", "Au-delà, le bot est mis en pause."],
@@ -423,6 +424,11 @@ const RULES = [
   ["default_tp_pct", "Prise de profit par défaut (%)", "Si le bot n'en donne pas."],
   ["default_sl_pct", "Stop-loss par défaut (%)", "Si le bot n'en donne pas."],
   ["reflex_seconds", "Vérification des réflexes (s)", "TP/SL contrôlés sans IA."],
+  ["wake_min_minutes", "Réveil minimum (min)", "Le bot ne peut pas se réveiller plus souvent."],
+  ["wake_max_minutes", "Réveil maximum (min)", "Ni dormir plus longtemps."],
+  ["wake_move_pct", "Réveil forcé si mouvement (%)", "Une position qui bouge autant le réveille."],
+  ["profit_xp_per_eur", "XP par € encaissé", "Récompense d'une vente gagnante."],
+  ["streak_xp_bonus", "Bonus de série (XP)", "Par gain d'affilée, à partir du 2e."],
 ];
 function vSettings() {
   const c = S.d.config, r = c.worlds[S.mode].rules, live = S.mode === "live";
