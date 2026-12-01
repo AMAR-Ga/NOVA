@@ -57,6 +57,8 @@ DEFAULT_RULES = {
     # --- pressions et ambitions
     "target_exposure_pct": 80,      # part du capital qui doit être investie (sinon : pression « cash dormant »)
     "target_positions": 3,          # nombre de positions visé (sinon : pression « diversification »)
+    "target_families": 2,           # familles d'actifs différentes visées (grosses cryptos, autres cryptos, actions, indices…)
+    "stock_when_open": True,        # pression pour tenir au moins une action/ETF quand la bourse américaine est ouverte
     "idle_xp_penalty_per_hour": 2,  # XP perdus par heure quand trop de cash dort
     "palier_steps": "5,10,20,35,50,75,100,150,200,300,500,900",  # paliers en % au-dessus du capital de naissance
     # --- réflexes automatiques (sans IA)

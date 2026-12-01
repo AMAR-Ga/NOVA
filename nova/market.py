@@ -8,7 +8,31 @@ import time
 
 from . import net
 
-DEFAULT_STOCKS = ["SPY", "QQQ", "AAPL", "NVDA", "TSLA", "MSFT", "AMZN", "META", "AMD", "PLTR", "COIN", "MSTR"]
+# Actions et ETF couvrant l'ensemble du marché : indices, secteurs, or, obligations, grandes valeurs
+DEFAULT_STOCKS = ["SPY", "QQQ", "IWM", "DIA",                      # indices (S&P 500, Nasdaq, petites capi., Dow Jones)
+                  "XLE", "XLF", "XLV", "XLK", "XLI", "XLU",        # secteurs : énergie, finance, santé, tech, industrie, services publics
+                  "GLD", "SLV", "TLT", "USO",                      # or, argent, obligations longues, pétrole
+                  "AAPL", "NVDA", "MSFT", "AMZN", "META", "GOOGL", "TSLA", "AMD", "PLTR",
+                  "JPM", "XOM", "LLY", "WMT", "COIN", "MSTR"]
+STOCK_FAMILY = {"SPY": "indices", "QQQ": "indices", "IWM": "indices", "DIA": "indices",
+                "XLE": "secteurs", "XLF": "secteurs", "XLV": "secteurs", "XLK": "secteurs", "XLI": "secteurs", "XLU": "secteurs",
+                "GLD": "matières premières et obligations", "SLV": "matières premières et obligations",
+                "TLT": "matières premières et obligations", "USO": "matières premières et obligations"}
+BIG_CRYPTO_COUNT = 8  # les N cryptos les plus échangées forment la famille « grosses cryptos »
+
+
+def families(snap):
+    """Classe chaque actif du radar dans une famille, pour une vue d'ensemble neutre."""
+    cryptos = sorted((s for s, a in snap["assets"].items() if a["type"] == "crypto"),
+                     key=lambda s: -snap["assets"][s].get("volume_m", 0))
+    big = set(cryptos[:BIG_CRYPTO_COUNT])
+    out = {}
+    for s, a in snap["assets"].items():
+        if a["type"] == "crypto":
+            out[s] = "grosses cryptos" if s in big else "autres cryptos"
+        else:
+            out[s] = STOCK_FAMILY.get(s, "actions")
+    return out
 STABLES = {"USDC", "FDUSD", "TUSD", "DAI", "USDP", "EUR", "BUSD", "USDE", "PYUSD", "XUSD", "AEUR",
            "EURI", "USD1", "RLUSD", "USDS", "BFUSD", "UST", "USTC", "GBP", "TRY", "BRL"}
 
@@ -219,7 +243,8 @@ class Market:
             base = {"BTC": (95000, .006), "ETH": (3400, .009), "SOL": (180, .014), "DOGE": (.38, .02),
                     "PEPE": (.000019, .035), "WIF": (2.6, .04), "BONK": (.000032, .038), "XRP": (2.3, .015),
                     "SUI": (4.2, .025), "FET": (1.4, .028)}
-            stocks = {"SPY": (600, .003), "NVDA": (140, .009), "TSLA": (350, .014), "AAPL": (230, .005)}
+            stocks = {"SPY": (600, .003), "NVDA": (140, .009), "TSLA": (350, .014), "AAPL": (230, .005),
+                      "GLD": (240, .004), "TLT": (90, .003), "XLE": (95, .006)}
             self.offline = {}
             for s, (p, v) in list(base.items()) + list(stocks.items()):
                 hist = [p]

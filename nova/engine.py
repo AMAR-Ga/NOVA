@@ -11,7 +11,7 @@ from . import skills
 from . import lives as livesmod
 from .brokers import BrokerError, cached_tradable, make_broker, PAPER_BROKERS, LIVE_BROKERS
 from .config import load_state, save_state
-from .market import Market
+from .market import Market, families as asset_families
 
 RANKS = [
     {"name": "Larve", "xp": 0, "rent_mult": 1.00, "pos_bonus": -10, "brain": "base", "spawn": False},
@@ -137,20 +137,62 @@ class Engine:
         return a["rent_base"] * r
 
     PRESSURES = [  # (clé, libellé, poids)
-        ("survie", "Mort", 0.28), ("loyer", "Loyer", 0.07), ("palier", "Palier", 0.15),
-        ("cash", "Cash dormant", 0.15), ("diversif", "Diversification", 0.08),
-        ("btc", "Retard sur le BTC", 0.12), ("faim", "Faim de record", 0.10), ("chute", "Chute", 0.05),
+        ("survie", "Mort", 0.25), ("loyer", "Loyer", 0.06), ("palier", "Palier", 0.15),
+        ("cash", "Cash dormant", 0.15), ("diversif", "Diversification", 0.12),
+        ("marche", "Retard sur le marché", 0.12), ("faim", "Faim de record", 0.10), ("chute", "Chute", 0.05),
     ]
 
     def exposure_pct(self, a, eq):
         return max(0.0, min(100.0, (eq - max(0.0, a["cash_eur"])) / max(eq, 1e-9) * 100))
 
     def btc_perf(self, w, a):
-        """(perf du bot, perf du BTC) en % depuis la naissance, ou (perf, None) si pas de référence."""
+        """(perf du bot, perf du MARCHÉ) en % depuis la naissance. Le marché = un panier à parts égales de
+        tous les actifs du radar (cryptos, actions, indices, secteurs, or, obligations) : aucun actif n'est la référence."""
         eq = self.equity(a)
         mine = (eq / max(1e-9, a["allocated"]) - 1) * 100
-        ref, now = a.get("btc_ref"), w.get("btc_eur")
+        ref, now = a.get("mkt_ref"), w.get("mkt_index")
         return mine, ((now / ref - 1) * 100 if ref and now else None)
+
+    def _update_market_index(self, w, snap):
+        prev = w.get("mkt_prev") or {}
+        rets = []
+        for sym, x in snap["assets"].items():
+            p0 = prev.get(sym)
+            if p0 and x["price_eur"] > 0:
+                rets.append(max(-0.5, min(0.5, x["price_eur"] / p0 - 1)))
+        if rets:
+            w["mkt_index"] = w.get("mkt_index", 100.0) * (1 + sum(rets) / len(rets))
+        w.setdefault("mkt_index", 100.0)
+        w["mkt_prev"] = {sym: x["price_eur"] for sym, x in snap["assets"].items()}
+
+    def _diversity(self, w, a, snap, demo):
+        """Familles d'actifs tenues et corrélation moyenne des positions (bougent-elles ensemble ?)."""
+        fam = asset_families(snap) if snap else {}
+        held = list(a["positions"])
+        a["families_held"] = sorted({fam.get(s, "crypto" if a["positions"][s]["type"] == "crypto" else "actions") for s in held})
+        a["corr"] = None
+        if len(held) >= 2:
+            series = {}
+            for s_ in held:
+                cl = self.market.series(s_, a["positions"][s_]["type"], offline=demo)
+                if cl and len(cl) > 30:
+                    r = [cl[i] / cl[i - 1] - 1 for i in range(max(1, len(cl) - 72), len(cl)) if cl[i - 1]]
+                    series[s_] = r
+            keys = list(series)
+            vals = []
+            for i in range(len(keys)):
+                for j in range(i + 1, len(keys)):
+                    x, y = series[keys[i]], series[keys[j]]
+                    n = min(len(x), len(y))
+                    if n > 10:
+                        x, y = x[-n:], y[-n:]
+                        mx, my = sum(x) / n, sum(y) / n
+                        cov = sum((x[k] - mx) * (y[k] - my) for k in range(n))
+                        vx = sum((v - mx) ** 2 for v in x) ** .5
+                        vy = sum((v - my) ** 2 for v in y) ** .5
+                        if vx and vy:
+                            vals.append(cov / (vx * vy))
+            a["corr"] = round(sum(vals) / len(vals), 2) if vals else None
 
     def stress(self, w, a, eq, rules=None):
         rules = rules or self.rules(w["mode"])
@@ -170,9 +212,16 @@ class Engine:
         target = max(1, rules.get("target_exposure_pct", 80))
         p["cash"] = min(1, max(0, (target - self.exposure_pct(a, eq)) / target))
         tp = max(1, int(rules.get("target_positions", 3)))
-        p["diversif"] = min(1, max(0, (tp - len(a["positions"])) / tp))
-        mine, btc = self.btc_perf(w, a)
-        p["btc"] = 0.0 if btc is None else min(1, max(0, (btc - mine) / 5))
+        tf = max(1, int(rules.get("target_families", 2)))
+        pos_short = max(0, (tp - len(a["positions"])) / tp)
+        fam_short = max(0, (tf - len(a.get("families_held") or [])) / tf) if a["positions"] else 1
+        corr = a.get("corr")
+        corr_p = min(1, max(0, (corr - 0.5) / 0.4)) if corr is not None else 0
+        no_stock = (rules.get("stock_when_open", True) and rules.get("allow_stocks", True) and w.get("stocks_open")
+                    and not any(x["type"] == "stock" for x in a["positions"].values()))
+        p["diversif"] = min(1, 0.35 * pos_short + 0.35 * fam_short + 0.3 * corr_p + (0.3 if no_stock else 0))
+        mine, bench = self.btc_perf(w, a)
+        p["marche"] = 0.0 if bench is None else min(1, max(0, (bench - mine) / 5))
         last_gain = max(a.get("last_record", a["born"]), a.get("last_gain", 0))
         p["faim"] = min(1, max(0, (w["clock"] - last_gain) / DAY))
         p["chute"] = min(1, max(0, (a["peak"] - eq) / max(1e-6, a["peak"]) * 4))
@@ -253,7 +302,7 @@ class Engine:
                 "mission": None, "missions_won": 0, "missions_lost": 0, "memory": [], "watchlist": [],
                 "mood": "naissant", "last_thought": "", "stress": 0, "realized": 0.0, "rent_paid": 0.0,
                 "brain_cost_eur": 0.0, "fine_until": 0, "fine_mult": 1.0, "immune_until": 0, "last_order_errors": [],
-                "next_child": 1, "pressures": {}, "last_record": w["clock"], "btc_ref": w.get("btc_eur"),
+                "next_child": 1, "pressures": {}, "last_record": w["clock"], "mkt_ref": w.get("mkt_index"),
                 "paliers_won": 0, "trophies": [], "idle_xp_lost": 0.0}
 
     def _check_live_funds(self, mode, extra):
@@ -503,12 +552,12 @@ class Engine:
                 elapsed = min(now_real - last, planned * 2)
             w["clock"] += elapsed
             w["tick_count"] += 1
-            if "BTC" in snap["assets"]:
-                w["btc_eur"] = snap["assets"]["BTC"]["price_eur"]
+            self._update_market_index(w, snap)
+            w["stocks_open"] = snap.get("stocks_open")
             dying = []
             for a in self.alive_agents(w):
-                if not a.get("btc_ref") and w.get("btc_eur"):
-                    a["btc_ref"] = w["btc_eur"]
+                if not a.get("mkt_ref"):
+                    a["mkt_ref"] = w["mkt_index"]
                 a.setdefault("last_record", a["born"])
                 for s, p in a["positions"].items():
                     if s in snap["assets"]:
@@ -541,6 +590,7 @@ class Engine:
                         if lost > 0 and a["xp"] > 0:
                             a["idle_xp_lost"] = a.get("idle_xp_lost", 0) + min(lost, a["xp"])
                             self._add_xp(w, a, -lost)
+                self._diversity(w, a, snap, demo)
                 a["stress"] = self.stress(w, a, eq, rules)
             # journée et perte max
             day = dt.datetime.fromtimestamp(w["clock"]).strftime("%Y-%m-%d")
@@ -583,6 +633,7 @@ class Engine:
 
         with self.lock:
             for a in self.alive_agents(w):
+                self._diversity(w, a, snap, demo)
                 a["stress"] = self.stress(w, a, self.equity(a, snap), rules)
         self._record(w)
 
@@ -795,7 +846,7 @@ class Engine:
                 "allocated": a["allocated"], "threshold": a["threshold"], "peak": a["peak"], "final_value": round(final, 2),
                 "rank": RANKS[a["rank"]]["name"], "missions": f"{a['missions_won']} franchis / {a['missions_lost']} ratés",
                 "memory_on": a.get("memory_on", True), "wisdom_at_birth": a.get("wisdom_at_birth", []),
-                "model": self._model_for(a, cfg), "vs_btc": (mine - btc) if btc is not None else None,
+                "model": self._model_for(a, cfg), "vs_market": (mine - btc) if btc is not None else None,
                 "holdings": {s_: round(p["qty"] * p.get("last_price_eur", p["avg_price_eur"]), 2) for s_, p in a["positions"].items()},
                 "stats": livesmod.life_stats(trades, equity, a["allocated"]), "equity": equity,
                 "trades": trades[-500:], "thoughts": livesmod.life_thoughts(w["events"], gen)}
@@ -906,9 +957,14 @@ class Engine:
             "survie": f"marge {margin:.2f} €",
             "cash": f"exposition {expo:.0f} % (objectif ≥ {rules.get('target_exposure_pct', 80)} %)"
                     + (f" — tu PERDS {rules.get('idle_xp_penalty_per_hour', 2)} XP/heure" if expo < rules.get('target_exposure_pct', 80) - 20 else ""),
-            "diversif": f"{len(a['positions'])} position(s) (objectif ≥ {rules.get('target_positions', 3)})",
-            "btc": (f"toi {mine:+.2f} % depuis ta naissance vs BTC {btc:+.2f} % → "
-                    + ("tu le BATS" if mine >= btc else f"tu as {btc - mine:.2f} points de RETARD")) if btc is not None else "référence indisponible",
+            "diversif": (f"{len(a['positions'])} position(s) (objectif ≥ {rules.get('target_positions', 3)}), "
+                         f"famille(s) : {', '.join(a.get('families_held') or []) or 'aucune'} (objectif ≥ {rules.get('target_families', 2)})"
+                         + (f", corrélation moyenne {a['corr']:+.2f}" + (" → tes positions bougent ENSEMBLE, diversification illusoire" if a["corr"] > 0.6 else "")
+                            if a.get("corr") is not None else "")
+                         + (" — bourse US ouverte et AUCUNE action/ETF détenu" if snap.get("stocks_open") and rules.get("stock_when_open", True)
+                            and rules.get("allow_stocks", True) and not any(x["type"] == "stock" for x in a["positions"].values()) else "")),
+            "marche": (f"toi {mine:+.2f} % depuis ta naissance vs le marché {btc:+.2f} % (panier à parts égales de tout le radar) → "
+                       + ("tu le BATS" if mine >= btc else f"tu as {btc - mine:.2f} points de RETARD")) if btc is not None else "référence en cours de calcul",
             "faim": f"{hours_no_record:.1f} h sans nouveau record ni bénéfice encaissé",
             "palier": "voir objectif ci-dessous", "loyer": f"{rent:.2f} €/jour", "chute": f"{(a['peak'] - eq):.2f} € sous ton record",
         }
@@ -971,12 +1027,31 @@ class Engine:
             for t in mine:
                 L.append(f"  {t['side']} {t['symbol']} {t['eur']:.2f} € @ {fmt_price(t['price_eur'])}"
                          + (f" (résultat {t['pnl']:+.2f} €)" if t.get("pnl") is not None else ""))
-        L.append("MARCHÉ (uniquement des actifs négociables chez ton broker ; prix en €, variations en %, "
-                 "volatilité = écart-type horaire sur 24 h) :")
-        L.append("  symbole | type | prix | 1h | 24h | 7j | volat | volume 24h (M$)")
-        for s, x in sorted(snap["assets"].items(), key=lambda kv: (kv[1]["type"], -kv[1]["volume_m"])):
-            L.append(f"  {s} | {x['type']} | {fmt_price(x['price_eur'])} | {x['ch1h']:+.2f} | {x['ch24h']:+.2f} | {x['ch7d']:+.2f} | "
-                     f"{x['vol']:.2f} | {x['volume_m']:.0f}")
+        fam = asset_families(snap)
+        groups = {}
+        for sym_, x in snap["assets"].items():
+            groups.setdefault(fam.get(sym_, "autres"), []).append((sym_, x))
+        order = ["grosses cryptos", "autres cryptos", "indices", "secteurs", "matières premières et obligations", "actions"]
+        L.append("VUE D'ENSEMBLE DU MARCHÉ (toutes familles ; aucun actif n'est privilégié, l'ordre des listes ne veut rien dire) :")
+        for g in order + [g for g in groups if g not in order]:
+            items = groups.get(g)
+            if not items:
+                continue
+            ch = [x["ch24h"] for _, x in items]
+            best = max(items, key=lambda kv: kv[1]["ch24h"])
+            worst = min(items, key=lambda kv: kv[1]["ch24h"])
+            L.append(f"  {g} ({len(items)}) : moyenne 24 h {sum(ch) / len(ch):+.2f} %, 7 j {sum(x['ch7d'] for _, x in items) / len(items):+.2f} %, "
+                     f"{sum(1 for c in ch if c > 0)} en hausse / {sum(1 for c in ch if c <= 0)} en baisse, "
+                     f"meilleur {best[0]} {best[1]['ch24h']:+.1f} %, pire {worst[0]} {worst[1]['ch24h']:+.1f} %")
+        L.append("DÉTAIL PAR FAMILLE (uniquement des actifs négociables chez ton broker ; prix en €, variations en %, "
+                 "volatilité = écart-type horaire sur 24 h) — symbole | prix | 1h | 24h | 7j | volat :")
+        for g in order + [g for g in groups if g not in order]:
+            items = groups.get(g)
+            if not items:
+                continue
+            L.append(f"  [{g}]")
+            for sym_, x in sorted(items):
+                L.append(f"    {sym_} | {fmt_price(x['price_eur'])} | {x['ch1h']:+.2f} | {x['ch24h']:+.2f} | {x['ch7d']:+.2f} | {x['vol']:.2f}")
         return "\n".join(L)
 
     def _model_for(self, a, cfg):
@@ -1058,7 +1133,8 @@ class Engine:
                                                           threshold=a["threshold"], rent=a["rent_base"], creator="ton créateur",
                                                           target_exp=rules.get("target_exposure_pct", 80),
                                                           idle_ok=100 - rules.get("target_exposure_pct", 80),
-                                                          target_pos=rules.get("target_positions", 3))
+                                                          target_pos=rules.get("target_positions", 3),
+                                                          target_fam=rules.get("target_families", 2))
                 else:
                     parent = w["agents"].get(a["parent"], {})
                     system = brainmod.SYSTEM_AGENT.format(name=a["name"], parent=parent.get("name", "?"), gen=w["generation"],
@@ -1317,6 +1393,7 @@ class Engine:
                              "immune": a.get("immune_until", 0) > w["clock"], "fined": a.get("fine_until", 0) > w["clock"],
                              "max_pos_pct": self.max_pos_pct(rules, a), "model": self._model_for(a, cfg),
                              "can_spawn": r["spawn"], "pressures": a.get("pressures", {}),
+                             "families_held": a.get("families_held", []), "corr": a.get("corr"),
                              "exposure": self.exposure_pct(a, eq) if a["alive"] else 0,
                              "btc_perf": self.btc_perf(w, a)[1] if a["alive"] else None,
                              "my_perf": self.btc_perf(w, a)[0] if a["alive"] else None,

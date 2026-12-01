@@ -133,7 +133,7 @@ function vDash() {
   <section class="kpis">
     <div class="kpi"><div class="k">Cash disponible</div><div class="v">${eur(p.cash_eur)}</div><div class="s">${nf(p.exposure, 0)} % investi · ${p.positions.length} position(s)</div></div>
     <div class="kpi"><div class="k">Taux de réussite</div><div class="v">${st.win_rate == null ? "—" : nf(st.win_rate, 0) + " %"}</div><div class="s">${st.wins || 0} gagnés · ${st.losses || 0} perdus${st.streak && st.streak_win ? ` · série de ${st.streak}` : ""}</div></div>
-    <div class="kpi"><div class="k">Face au Bitcoin</div><div class="v ${vs == null ? "" : cls(vs)}">${vs == null ? "—" : sgn(vs, 1, " pt")}</div><div class="s">${vs == null ? "référence en attente" : vs >= 0 ? "en avance" : "en retard"}</div></div>
+    <div class="kpi"><div class="k">Face au marché</div><div class="v ${vs == null ? "" : cls(vs)}">${vs == null ? "—" : sgn(vs, 1, " pt")}</div><div class="s">${vs == null ? "référence en attente" : vs >= 0 ? "en avance sur tout le radar" : "en retard sur tout le radar"}</div></div>
     <div class="kpi"><div class="k">Coffre</div><div class="v">${eur(d.vault.balance)}</div><div class="s">loyers encaissés</div></div>
   </section>
   <section class="row2" style="margin-top:16px">
@@ -194,8 +194,8 @@ function pressuresHtml(p) {
   const det = {
     survie: eur(p.equity - p.threshold) + " de marge",
     cash: `${nf(p.exposure, 0)} % investi`,
-    diversif: `${p.positions.length} position(s)`,
-    btc: p.btc_perf == null ? "—" : `toi ${sgn(p.my_perf, 1)} · BTC ${sgn(p.btc_perf, 1)}`,
+    diversif: `${p.positions.length} position(s) · ${(p.families_held || []).length} famille(s)${p.corr != null ? ` · corrélation ${nf(p.corr, 2)}` : ""}`,
+    marche: p.btc_perf == null ? "—" : `toi ${sgn(p.my_perf, 1)} · marché ${sgn(p.btc_perf, 1)}`,
     faim: `${nf((S.d.clock - p.last_record) / 3600, 1)} h sans record`,
     palier: p.mission ? `objectif ${eur(p.mission.target)}` : "",
     loyer: eur(p.rent_now) + "/j", chute: eur(Math.max(0, p.peak - p.equity)) + " sous le record",
@@ -209,7 +209,7 @@ function statsKpis(p) {
   return `<div class="kpi"><div class="k">Taux de réussite</div><div class="v">${st.win_rate == null ? "—" : nf(st.win_rate, 0) + " %"}</div><div class="s">${st.wins || 0} gagnés · ${st.losses || 0} perdus</div></div>
     <div class="kpi"><div class="k">Série en cours</div><div class="v" style="color:${st.streak_win ? "var(--green-t)" : st.streak_win === false ? "var(--red-t)" : "var(--txt)"}">${st.streak ? (st.streak_win ? "🔥 " : "") + st.streak + (st.streak_win ? " gagnés" : " perdus") : "—"}</div><div class="s">trades clôturés d'affilée</div></div>
     <div class="kpi"><div class="k">Meilleur trade</div><div class="v up">${st.best ? sgn(st.best.pnl, 2, " €") : "—"}</div><div class="s">${st.best ? esc(st.best.symbol) : "aucun trade clôturé"}</div></div>
-    <div class="kpi"><div class="k">Face au BTC</div><div class="v ${vs == null ? "" : cls(vs)}">${vs == null ? "—" : sgn(vs, 1, " pts")}</div><div class="s">${vs == null ? "référence en attente" : vs >= 0 ? "il bat le Bitcoin" : "en retard sur le Bitcoin"}</div></div>`;
+    <div class="kpi"><div class="k">Face au marché</div><div class="v ${vs == null ? "" : cls(vs)}">${vs == null ? "—" : sgn(vs, 1, " pts")}</div><div class="s">${vs == null ? "référence en attente" : vs >= 0 ? "il bat le marché" : "en retard sur le marché"}</div></div>`;
 }
 function sparkSvg(v) {
   if (!v || v.length < 2) return "";
@@ -432,6 +432,7 @@ const RULES = [
   ["sim_slippage_pct", "Glissement simulé (%)", "Simulateur interne uniquement."],
   ["target_exposure_pct", "Exposition visée (%)", "Part du capital qui doit être investie."],
   ["target_positions", "Positions visées", "Nombre minimum d'actifs différents."],
+  ["target_families", "Familles d'actifs visées", "Grosses cryptos, autres cryptos, actions, indices, secteurs, or/obligations."],
   ["idle_xp_penalty_per_hour", "XP perdus / heure (cash dormant)", "Quand l'exposition est 20 pts sous l'objectif."],
   ["default_tp_pct", "Prise de profit par défaut (%)", "Si le bot n'en donne pas."],
   ["default_sl_pct", "Stop-loss par défaut (%)", "Si le bot n'en donne pas."],
@@ -456,6 +457,7 @@ function vSettings() {
     <div class="row" style="margin-top:14px;gap:22px">
       <label class="toggle"><input type="checkbox" data-path="worlds.${S.mode}.rules.allow_crypto" ${r.allow_crypto ? "checked" : ""}> Crypto autorisée</label>
       <label class="toggle"><input type="checkbox" data-path="worlds.${S.mode}.rules.allow_stocks" ${r.allow_stocks ? "checked" : ""}> Actions US autorisées</label>
+      <label class="toggle"><input type="checkbox" data-path="worlds.${S.mode}.rules.stock_when_open" ${r.stock_when_open !== false ? "checked" : ""}> Pression pour détenir au moins une action/ETF quand la bourse est ouverte</label>
       <label class="toggle"><input type="checkbox" data-path="worlds.${S.mode}.rules.memory_enabled" ${r.memory_enabled !== false ? "checked" : ""}> Mémoire entre les vies (la prochaine génération hérite de la sagesse)</label>
       ${live ? "" : `<label class="toggle"><input type="checkbox" data-path="market.offline_demo" ${c.market.offline_demo ? "checked" : ""}> Démo hors-ligne (marché synthétique accéléré, sans IA ni coût)</label>`}
     </div>

@@ -227,7 +227,7 @@ def report_life_html(life, mode_label):
 <div class="k">Chute maximale<b>{st['max_drawdown_pct']} %</b></div>
 </div>
 <p>{('Cause de la mort : <b>' + _e(life.get('cause', '')) + '</b>') if not alive else ''}
-{(' · Face au BTC : <b>' + f"{life['vs_btc']:+.1f} pts" + '</b>') if life.get('vs_btc') is not None else ''}
+{(' · Face au marché : <b>' + f"{life.get('vs_market', life.get('vs_btc')):+.1f} pts" + '</b>') if life.get('vs_market', life.get('vs_btc')) is not None else ''}
  · Rang : <b>{_e(life.get('rank', ''))}</b> · Paliers : {_e(life.get('missions', ''))}</p>
 {f"<p><i>« {_e(life['last_words'])} »</i></p>" if life.get('last_words') else ''}
 <h2>Courbe du capital</h2>{_svg_line(life['equity'], life.get('threshold'))}
