@@ -175,6 +175,23 @@ def decide_with_tools(api_key, model, system, user, max_tokens, extra_tools, han
     raise BrainError("Le bot n'a pas conclu sa décision")
 
 
+def call_json(api_key, model, system, user, name, schema, max_tokens):
+    """Réponse structurée : on force un outil dont le schéma décrit la réponse attendue."""
+    body = {"model": model, "max_tokens": max_tokens, "system": system,
+            "messages": [{"role": "user", "content": user}],
+            "tools": [{"name": name, "description": "Ta réponse.", "input_schema": schema}],
+            "tool_choice": {"type": "tool", "name": name}}
+    try:
+        r = net.request("POST", API_URL, headers={"x-api-key": api_key, "anthropic-version": "2023-06-01"},
+                        body=body, timeout=120)
+    except net.HttpError as e:
+        raise BrainError(f"API Claude ({e.status}) : {e.body[:200]}")
+    for b in r.get("content", []):
+        if b.get("type") == "tool_use":
+            return b.get("input", {}), r.get("usage", {})
+    raise BrainError("Réponse sans contenu structuré")
+
+
 def test_key(api_key, model):
     text, usage = call_claude(api_key, model, "Réponds en une phrase courte, en français.",
                               "Dis bonjour à ton créateur et confirme que tu es prêt.", 60, tool=False)

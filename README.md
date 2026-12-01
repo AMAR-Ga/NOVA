@@ -44,6 +44,8 @@ Les clés et l'état du bot sont stockés uniquement sur ton ordinateur, dans **
 - **Réveil choisi par le bot** : à chaque réflexion, le bot décide quand se réveiller (entre 5 min et 4 h par défaut) et explique pourquoi. Il est réveillé d'office si un réflexe vend, si une position bouge de plus de 5 % ou 30 min avant la deadline de son palier.
 - **Bénéfices encaissés récompensés** : chaque vente gagnante rapporte de l'XP (15 par euro), avec un bonus pour les gains d'affilée. Le bot peut aussi régler les réflexes d'une position existante sans la racheter.
 - **Outils facultatifs** : avant de décider, le bot peut consulter s'il le juge utile `simuler` (probabilité qu'un TP soit touché avant le SL, par rejeu des bougies récentes), `news` (titres récents via Alpaca ou Yahoo Finance) et `scanner` (cassures, survente, compression de volatilité, croisements de moyennes). Ils l'informent, ils ne décident pas ; chaque consultation coûte un appel à Claude de plus. Idées inspirées de [day-trader-skill](https://github.com/Jakeschincariol/day-trader-skill) (Jake Schincariol, licence MIT).
+- **Mémoire entre les vies** : à sa mort, le bot fait le bilan complet de sa vie (ses 5 meilleurs et 5 pires trades, avec les raisons qu'il avait données) et en tire 5 à 10 leçons, fusionnées dans la « sagesse de la lignée » (10 leçons au plus, avec la génération qui a appris chacune). La génération suivante en hérite, avec une ligne de résumé par vie passée. La mémoire est activable par génération, pour comparer des lignées avec et sans souvenirs. Idée inspirée de [LLM Trading Arena](https://github.com/engrali93/llm-trading-arena) (engrali93, licence MIT).
+- **Rapports et exports** (onglet Vies) : un rapport imprimable par vie (résultat, statistiques, courbe, meilleur et pire trade, leçons, pensées, tous les ordres), un rapport de toutes les vies (durées, avec ou sans mémoire, évolution de la sagesse) et des exports CSV pour Excel.
 - **Réflexes TP/SL** : chaque achat a une prise de profit et un stop-loss. Ils sont vérifiés toutes les minutes **sans appeler Claude** ; quand un réflexe vend, le bot se réveille dans les 2 minutes pour réinvestir.
 - **Sous-agents** : à partir du rang Stratège, le bot peut créer jusqu'à 3 agents spécialisés, chacun avec une partie de son capital, son propre seuil de mort et son propre loyer. Il peut les rappeler.
 - **Récompense « cerveau »** : en montant de rang, le bot passe à un modèle Claude plus puissant (désactivable).
@@ -72,6 +74,7 @@ nova.py              point d'entrée
 nova/engine.py       cycle de vie : loyer, stress, XP, missions, agents, mort
 nova/brain.py        prompt et appel à l'API Claude (tool use)
 nova/skills.py       outils facultatifs : simulation, news, scanner
+nova/lives.py        mémoire entre les vies, rapports et exports
 nova/market.py       données de marché (Binance, Yahoo) et marché de démo
 nova/brokers.py      simulateur, Alpaca, Binance
 nova/server.py       serveur web local + API JSON

@@ -348,14 +348,26 @@ function vVault() {
 
 /* ------------------------------------------------------------------ cimetière */
 function vGrave() {
-  const d = S.d;
-  return `${d.lessons.length ? `<div class="panel" style="margin-bottom:16px"><h3>Leçons transmises aux générations suivantes</h3><ul>${d.lessons.slice().reverse().map(l => `<li style="margin:6px 0">${esc(l)}</li>`).join("")}</ul></div>` : ""}
-  <div class="grid g3">${d.cemetery.length ? d.cemetery.slice().reverse().map(g => `<div class="grave"><div class="cross">†</div><b>${esc(g.name)}</b>
-    <div class="small muted">${tfmt(g.born)} → ${tfmt(g.died)} · ${nf((g.died - g.born) / 86400, 1)} jours</div>
+  const d = S.d, p = prime(), m = S.mode;
+  const link = (gen, kind) => `/api/${kind === "csv" ? "export.zip" : "report"}?mode=${m}${gen != null ? "&gen=" + gen : ""}`;
+  const graves = d.cemetery.slice().reverse().map(g => `<div class="grave"><div class="cross">†</div><b>${esc(g.name)}</b>
+    <div class="small muted">${tfmt(g.born_real || g.born)} → ${tfmt(g.died_real || g.died)} · ${nf((g.died - g.born) / 86400, 1)} jours</div>
     <q>${esc(g.last_words || "…")}</q>
-    <div class="small">Record ${eur(g.peak)} (né avec ${eur(g.allocated)}) · ${esc(g.rank)}</div>
-    <div class="small muted">${esc(g.cause)} · missions ${esc(g.missions)}</div></div>`).join("")
-    : `<div class="panel"><div class="empty">Personne n'est encore mort. Pourvu que ça dure.</div></div>`}</div>`;
+    <div class="small">Fin à ${eur(g.final_value ?? 0)} · record ${eur(g.peak)} (né avec ${eur(g.allocated)}) · ${esc(g.rank)}</div>
+    <div class="small muted">${esc(g.cause)} · paliers ${esc(g.missions)} · <span class="chip ${g.memory_on === false ? "" : "c"}">mémoire ${g.memory_on === false ? "désactivée" : "activée"}</span></div>
+    ${(g.lessons || []).length ? `<details style="margin-top:10px;text-align:left"><summary class="small">Ses ${g.lessons.length} leçon(s)</summary><ul class="small" style="padding-left:18px">${g.lessons.map(x => `<li>${esc(x)}</li>`).join("")}</ul></details>` : ""}
+    <div class="row" style="justify-content:center;margin-top:12px"><a class="btn small" href="${link(g.generation)}" target="_blank" rel="noopener">Rapport</a><a class="btn small" href="${link(g.generation, "csv")}">Données (CSV)</a></div></div>`).join("");
+  return `<div class="panel" style="margin-bottom:16px"><h3>Rapports et exports</h3>
+    <div class="row">
+      <a class="btn primary small" href="${link(null)}" target="_blank" rel="noopener">Rapport de toutes les vies</a>
+      <a class="btn small" href="${link(null, "csv")}">Toutes les données (CSV)</a>
+      ${p ? `<a class="btn small" href="${link(d.generation)}" target="_blank" rel="noopener">Rapport de la vie en cours</a>` : ""}
+    </div>
+    <p class="small muted" style="margin:10px 0 0">Les rapports s'ouvrent dans un nouvel onglet : utilise « Imprimer / enregistrer en PDF ». Les CSV s'ouvrent dans Excel.</p></div>
+  <div class="panel" style="margin-bottom:16px"><h3>Sagesse de la lignée <span class="r">${d.wisdom.length}/10 · mémoire ${d.config.worlds[m].rules.memory_enabled === false ? "désactivée pour la prochaine vie" : "activée"}</span></h3>
+    ${d.wisdom.length ? `<ol style="margin:0;padding-left:20px">${d.wisdom.map(x => `<li style="margin:6px 0">${esc(x.text)} <span class="small muted">(gén ${x.gen})</span></li>`).join("")}</ol>`
+      : `<div class="empty">Encore vide. À chaque mort, le bot fait le bilan de sa vie et ses leçons rejoignent cette sagesse.</div>`}</div>
+  <div class="grid g3">${graves || `<div class="panel"><div class="empty">Personne n'est encore mort. Pourvu que ça dure.</div></div>`}</div>`;
 }
 
 /* ------------------------------------------------------------------ connexions */
@@ -444,6 +456,7 @@ function vSettings() {
     <div class="row" style="margin-top:14px;gap:22px">
       <label class="toggle"><input type="checkbox" data-path="worlds.${S.mode}.rules.allow_crypto" ${r.allow_crypto ? "checked" : ""}> Crypto autorisée</label>
       <label class="toggle"><input type="checkbox" data-path="worlds.${S.mode}.rules.allow_stocks" ${r.allow_stocks ? "checked" : ""}> Actions US autorisées</label>
+      <label class="toggle"><input type="checkbox" data-path="worlds.${S.mode}.rules.memory_enabled" ${r.memory_enabled !== false ? "checked" : ""}> Mémoire entre les vies (la prochaine génération hérite de la sagesse)</label>
       ${live ? "" : `<label class="toggle"><input type="checkbox" data-path="market.offline_demo" ${c.market.offline_demo ? "checked" : ""}> Démo hors-ligne (marché synthétique accéléré, sans IA ni coût)</label>`}
     </div>
     <p class="small muted">Le seuil et le loyer s'appliquent aux nouvelles générations. Les limites d'ordre, la fréquence et la perte max s'appliquent tout de suite.</p>

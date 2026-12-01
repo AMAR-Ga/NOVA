@@ -67,6 +67,8 @@ DEFAULT_RULES = {
     "wake_min_minutes": 5,          # le bot ne peut pas se réveiller plus souvent
     "wake_max_minutes": 240,        # ni dormir plus longtemps
     "wake_move_pct": 5,             # réveil forcé si une position bouge de plus de X % depuis sa dernière pensée
+    # --- mémoire entre les vies
+    "memory_enabled": True,         # la prochaine génération hérite de la sagesse de la lignée
     # --- récompenses
     "profit_xp_per_eur": 15,        # XP par euro de bénéfice encaissé (vente gagnante)
     "streak_xp_bonus": 10,          # XP en plus par trade gagnant d'affilée (à partir du 2e)

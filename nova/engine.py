@@ -8,6 +8,7 @@ import traceback
 
 from . import brain as brainmod
 from . import skills
+from . import lives as livesmod
 from .brokers import BrokerError, cached_tradable, make_broker, PAPER_BROKERS, LIVE_BROKERS
 from .config import load_state, save_state
 from .market import Market
@@ -46,7 +47,7 @@ def fmt_price(p):
 def new_world(mode):
     return {"mode": mode, "running": False, "paused_reason": "", "generation": 0, "prime_id": None,
             "agents": {}, "vault": {"balance": 0.0, "withdrawn": 0.0, "history": []},
-            "history": [], "events": [], "trades": [], "cemetery": [], "lessons": [],
+            "history": [], "events": [], "trades": [], "cemetery": [], "lessons": [], "wisdom": [], "wisdom_history": [],
             "clock": time.time(), "last_tick_real": 0, "tick_count": 0,
             "day": "", "day_start_equity": 0.0,
             "api_usage": {"calls": 0, "input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0},
@@ -68,6 +69,9 @@ class Engine:
             base = new_world(m)
             w = self.state["worlds"].get(m) or {}
             base.update(w)
+            if not base.get("wisdom") and base.get("lessons"):
+                base["wisdom"] = [{"text": x.split(" : ", 1)[-1], "gen": livesmod.gen_of(x.split(" : ", 1)[0]) or 0}
+                                  for x in base["lessons"][-livesmod.MAX_WISDOM:]]
             self.state["worlds"][m] = base
         for m in ("paper", "live"):
             threading.Thread(target=self._loop, args=(m,), daemon=True).start()
@@ -228,12 +232,17 @@ class Engine:
             w["agents"] = {k: v for k, v in w["agents"].items() if v["alive"]}  # on garde seulement les vivants
             w["agents"][aid] = self._agent(aid, f"NOVA-{g}", "prime", None, capital, rules["death_threshold"],
                                            rules["rent_per_day"], "", w)
+            mem = bool(rules.get("memory_enabled", True))
+            w["agents"][aid]["memory_on"] = mem
+            w["agents"][aid]["wisdom_at_birth"] = copy.deepcopy(w.get("wisdom", [])) if mem else []
+            w["agents"][aid]["born_real"] = time.time()
             w["prime_id"] = aid
             w["running"] = True
             w["paused_reason"] = ""
             w["day"] = ""
             self.event(w, "birth", f"Naissance de NOVA-{g} avec {capital:.2f} €. Seuil de mort : {rules['death_threshold']:.2f} €."
-                       + (f" Il hérite de {len(w['lessons'][-8:])} leçon(s) de ses ancêtres." if w["lessons"] else ""), aid)
+                       + (f" Il hérite de la sagesse de la lignée ({len(w['wisdom'])} leçon(s))." if mem and w.get("wisdom")
+                          else " Mémoire des vies passées désactivée." if not mem else ""), aid)
             self.save()
         self.wake[mode].set()
 
@@ -742,7 +751,8 @@ class Engine:
             for c in self.alive_agents(w):
                 if c["parent"] == a["id"]:
                     self._die(w, c, "La lignée s'éteint avec son parent", broker, snap, cfg, to_parent=False)
-            words, lesson = self._last_words(w, a, cause, cfg)
+            words, life_lessons, final_value = self._reflect_and_learn(w, a, cause, cfg)
+            lesson = life_lessons[0] if life_lessons else ""
         with self.lock:
             a["alive"] = False
             a["died"] = w["clock"]
@@ -762,35 +772,113 @@ class Engine:
             self.event(w, "death", f"† {a['name']} est mort ({cause}). Les {rest:.2f} € restants {dest}."
                        + (f" Derniers mots : « {words} »" if words else ""), a["id"])
             if a["kind"] == "prime":
-                if lesson:
-                    w["lessons"].append(f"G{w['generation']} : {lesson}")
-                    w["lessons"] = w["lessons"][-20:]
-                w["cemetery"].append({"name": a["name"], "generation": w["generation"], "born": a["born"], "died": a["died"],
-                                      "peak": a["peak"], "allocated": a["allocated"], "rank": RANKS[a["rank"]]["name"],
-                                      "cause": cause, "last_words": words, "lesson": lesson,
-                                      "missions": f"{a['missions_won']} réussies / {a['missions_lost']} ratées"})
+                life = self.build_life(w, a, cfg)
+                life.update({"cause": cause, "last_words": words, "lesson": lesson, "lessons": life_lessons,
+                             "final_value": round(final_value, 2), "died_real": time.time()})
+                w["cemetery"].append(life)
+                # au-delà de 30 vies, on allège les plus anciennes (le résumé reste)
+                for old in w["cemetery"][:-30]:
+                    old["trades"], old["thoughts"] = old.get("trades", [])[-50:], []
             self.save()
 
-    def _last_words(self, w, a, cause, cfg):
+    def build_life(self, w, a, cfg):
+        """Toutes les données d'une vie (génération), pour l'archive, les rapports et les exports."""
+        gen = livesmod.gen_of(a["id"])
+        trades = livesmod.life_trades(w["trades"], gen)
+        equity = livesmod.life_equity(w["history"], a["born"], a.get("died"))
+        alive = a["alive"]
+        final = self.equity(a) if alive else (equity[-1][1] if equity else a["allocated"])
+        _, btc = self.btc_perf(w, a)
+        mine = (final / max(1e-9, a["allocated"]) - 1) * 100
+        return {"id": a["id"], "name": a["name"], "generation": gen, "born": a["born"], "died": None if alive else a.get("died"),
+                "born_real": a.get("born_real"), "days": ((w["clock"] if alive else a.get("died") or w["clock"]) - a["born"]) / DAY,
+                "allocated": a["allocated"], "threshold": a["threshold"], "peak": a["peak"], "final_value": round(final, 2),
+                "rank": RANKS[a["rank"]]["name"], "missions": f"{a['missions_won']} franchis / {a['missions_lost']} ratés",
+                "memory_on": a.get("memory_on", True), "wisdom_at_birth": a.get("wisdom_at_birth", []),
+                "model": self._model_for(a, cfg), "vs_btc": (mine - btc) if btc is not None else None,
+                "holdings": {s_: round(p["qty"] * p.get("last_price_eur", p["avg_price_eur"]), 2) for s_, p in a["positions"].items()},
+                "stats": livesmod.life_stats(trades, equity, a["allocated"]), "equity": equity,
+                "trades": trades[-500:], "thoughts": livesmod.life_thoughts(w["events"], gen)}
+
+    def _reflect_and_learn(self, w, a, cause, cfg):
+        """À la mort : bilan complet de la vie (5 meilleurs / 5 pires trades…), 5 à 10 leçons,
+        puis fusion dans la sagesse de la lignée (10 leçons au plus) si la mémoire était activée."""
         c = cfg["claude"]
-        if not c["api_key"] or (w["mode"] == "paper" and cfg["market"].get("offline_demo")):
-            return "Je n'ai pas été assez prudent.", "Couper les pertes plus tôt et ne jamais tout miser sur une seule idée."
-        try:
-            text, usage = brainmod.call_claude(
-                c["api_key"], c["models"]["base"], f"Tu es {a['name']}, une entité de trading autonome qui vient de mourir.",
-                f"Cause : {cause}. Tu as vécu {(w['clock'] - a['born']) / DAY:.1f} jours, ton record était {a['peak']:.2f} €. "
-                f"Tes dernières notes : {a['memory'][-5:]}.\nÉcris tes derniers mots (1 à 2 phrases), puis sur une nouvelle ligne "
-                f"« LEÇON : » suivi d'une leçon concrète d'une phrase pour la génération suivante.", 250, tool=False)
-            self._charge_usage(w, None, c, c["models"]["base"], usage, 1.08)
-            if "LEÇON" in text.upper():
-                i = text.upper().index("LEÇON")
-                words = text[:i].strip()
-                lesson = text[i:].split(":", 1)[-1].strip()
-            else:
-                words, lesson = text.strip(), ""
-            return words[:400], lesson[:300]
-        except Exception as e:
-            return "…", f"(leçon perdue : {e})"[:200]
+        gen = livesmod.gen_of(a["id"])
+        trades = livesmod.life_trades(w["trades"], gen)
+        equity = livesmod.life_equity(w["history"], a["born"])
+        final_value = self.equity(a)
+        stats = livesmod.life_stats(trades, equity, a["allocated"])
+        days = (w["clock"] - a["born"]) / DAY
+        demo = w["mode"] == "paper" and cfg["market"].get("offline_demo")
+        if not c["api_key"] or demo:
+            words = "Je n'ai pas été assez prudent."
+            lessons = ["Couper les pertes plus tôt.", "Ne jamais tout miser sur une seule idée."]
+            if stats["worst"]:
+                lessons.append(f"Se méfier des trades comme {stats['worst']['symbol']} ({stats['worst']['pnl']:+.2f} €).")
+        else:
+            try:
+                words, lessons, usage = livesmod.reflect(c["api_key"], c["models"]["base"], a, gen, cause, stats, trades, days, final_value)
+                self._charge_usage(w, None, c, c["models"]["base"], usage, 1.08)
+            except Exception as e:
+                words, lessons = "…", []
+                with self.lock:
+                    self.event(w, "error", f"Bilan de fin de vie impossible : {e}", a["id"])
+        if a.get("memory_on", True) and lessons:
+            merged, usage = livesmod.merge_wisdom(None if demo else c["api_key"], c["models"]["base"],
+                                                  w.get("wisdom", []), lessons, gen)
+            if usage:
+                self._charge_usage(w, None, c, c["models"]["base"], usage, 1.08)
+            with self.lock:
+                w["wisdom"] = merged
+                w.setdefault("wisdom_history", []).append({"t": time.time(), "gen": gen, "core": copy.deepcopy(merged)})
+                w["wisdom_history"] = w["wisdom_history"][-60:]
+                self.event(w, "rank", f"{a['name']} a tiré {len(lessons)} leçon(s) de sa vie. La sagesse de la lignée compte "
+                           f"maintenant {len(merged)} leçon(s).", a["id"])
+        return words, lessons, final_value
+
+    # ------------------------------------------------------------ rapports et exports
+    def _lives(self, mode):
+        cfg = self.cfg.get()
+        with self.lock:
+            w = copy.deepcopy(self.W(mode))
+        out = list(w["cemetery"])
+        p = self.prime(w)
+        if p:
+            out.append(self.build_life(w, p, cfg))
+        for l in out:  # anciennes archives (avant cette version) : compléter les champs manquants
+            if "days" not in l:
+                l["days"] = ((l.get("died") or l.get("born", 0)) - l.get("born", 0)) / DAY
+            if "equity" not in l:
+                l["equity"] = livesmod.life_equity(w["history"], l.get("born", 0), l.get("died"))
+            if "trades" not in l:
+                l["trades"] = livesmod.life_trades(w["trades"], l.get("generation"))
+            if "stats" not in l:
+                l["stats"] = livesmod.life_stats(l["trades"], l["equity"], l.get("allocated", 0))
+            l.setdefault("thoughts", [])
+            if "lessons" not in l:
+                l["lessons"] = [l["lesson"]] if l.get("lesson") else []
+            if "final_value" not in l:
+                l["final_value"] = l["equity"][-1][1] if l["equity"] else None
+        return out, w
+
+    def report(self, mode, gen=None):
+        lives, w = self._lives(mode)
+        label = "Simulation" if mode == "paper" else "Réel"
+        if gen is None:
+            return livesmod.report_all_html(lives, w.get("wisdom", []), w.get("wisdom_history", []), label)
+        life = next((l for l in lives if l.get("generation") == gen), None)
+        if not life:
+            raise ValueError("Génération introuvable")
+        return livesmod.report_life_html(life, label)
+
+    def export(self, mode, gen=None):
+        lives, w = self._lives(mode)
+        if gen is not None:
+            lives = [l for l in lives if l.get("generation") == gen]
+            if not lives:
+                raise ValueError("Génération introuvable")
+        return livesmod.export_zip(lives, w.get("wisdom", []), w.get("wisdom_history", []))
 
     # ================================================================ décision
     def _context(self, w, a, snap, rules, cfg):
@@ -872,9 +960,11 @@ class Engine:
         if a["memory"]:
             L.append("TA MÉMOIRE (notes récentes) :")
             L += [f"  - {m}" for m in a["memory"][-8:]]
-        if a["kind"] == "prime" and w["lessons"]:
-            L.append("LEÇONS DE TES ANCÊTRES MORTS :")
-            L += [f"  - {x}" for x in w["lessons"][-8:]]
+        if a["kind"] == "prime" and a.get("memory_on", True) and (a.get("wisdom_at_birth") or w["cemetery"]):
+            deaths = sum(1 for g in w["cemetery"])
+            L.append(f"SAGESSE DE TES VIES PASSÉES (ta lignée est morte {deaths} fois) :")
+            L += [f"  - {x['text']} (gén {x['gen']})" for x in a.get("wisdom_at_birth", [])]
+            L += [f"  · {livesmod.past_life_line(g)}" for g in w["cemetery"][-6:] if g.get("died")]
         mine = [t for t in w["trades"] if t["agent"] == a["id"]][-8:]
         if mine:
             L.append("TES DERNIERS ORDRES :")
@@ -1242,7 +1332,9 @@ class Engine:
         return {
             "mode": mode, "running": w["running"], "paused_reason": w["paused_reason"], "generation": w["generation"],
             "prime_id": w["prime_id"], "agents": agents, "vault": w["vault"], "history": w["history"][-1500:],
-            "events": w["events"][-250:], "trades": w["trades"][-150:], "cemetery": w["cemetery"], "lessons": w["lessons"],
+            "events": w["events"][-250:], "trades": w["trades"][-150:], "cemetery": [{k: v for k, v in g.items() if k not in ("trades", "equity", "thoughts", "wisdom_at_birth")} for g in w["cemetery"]],
+            "lessons": w["lessons"], "wisdom": w.get("wisdom", []), "wisdom_history_len": len(w.get("wisdom_history", [])),
+            "memory_on": (self.prime(w) or {}).get("memory_on", True),
             "clock": w["clock"], "tick_count": w["tick_count"], "api_usage": w["api_usage"],
             "next_tick_in": max(0, self.due_time(mode, cfg) - time.time()) if w["running"] else None,
             "wake_reason": w.get("wake_reason") or "", "wake_minutes": w.get("wake_minutes"),

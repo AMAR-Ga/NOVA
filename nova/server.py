@@ -3,6 +3,7 @@ import json
 import mimetypes
 import os
 import threading
+import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -106,6 +107,25 @@ def make_handler(app):
             if u.path == "/api/state":
                 mode = urllib.parse.parse_qs(u.query).get("mode", ["paper"])[0]
                 return self._send(200, app.state(mode if mode in ("paper", "live") else "paper"))
+            if u.path in ("/api/report", "/api/export.zip"):
+                q = urllib.parse.parse_qs(u.query)
+                mode = q.get("mode", ["paper"])[0]
+                mode = mode if mode in ("paper", "live") else "paper"
+                gen = q.get("gen", [None])[0]
+                gen = int(gen) if gen and gen.isdigit() else None
+                try:
+                    if u.path == "/api/report":
+                        return self._send(200, app.engine.report(mode, gen).encode("utf-8"), "text/html; charset=utf-8")
+                    data = app.engine.export(mode, gen)
+                    name = f"nova_{mode}_{'gen' + str(gen) if gen else 'toutes_les_vies'}_{time.strftime('%Y%m%d-%H%M')}.zip"
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/zip")
+                    self.send_header("Content-Disposition", f'attachment; filename="{name}"')
+                    self.send_header("Content-Length", str(len(data)))
+                    self.end_headers()
+                    return self.wfile.write(data)
+                except ValueError as e:
+                    return self._send(404, {"error": str(e)})
             path = "index.html" if u.path in ("/", "") else u.path.lstrip("/")
             full = os.path.normpath(os.path.join(WEB, path))
             if not full.startswith(WEB) or not os.path.isfile(full):
