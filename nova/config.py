@@ -65,6 +65,7 @@ DEFAULT_RULES = {
     "default_tp_pct": 12,           # prise de profit si le bot n'en donne pas
     "default_sl_pct": 7,            # stop-loss si le bot n'en donne pas
     "reflex_seconds": 60,           # fréquence de vérification des TP/SL
+    "broker_stops": True,           # déposer aussi le stop-loss chez le broker (Alpaca) : actif même ordinateur éteint
     # --- réveil choisi par le bot
     "wake_min_minutes": 5,          # le bot ne peut pas se réveiller plus souvent
     "wake_max_minutes": 240,        # ni dormir plus longtemps

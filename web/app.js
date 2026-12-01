@@ -187,7 +187,7 @@ function positionsTable(pos) {
 function reflexBar(x) {
   const lo = -x.sl, hi = x.tp, f = Math.max(0, Math.min(1, (x.pnl_pct - lo) / (hi - lo)));
   return `<div style="min-width:120px"><div class="bar life" style="height:6px"><i style="width:${f * 100}%"></i></div>
-    <div class="spread small mono" style="margin-top:3px;font-size:10px"><span class="down">SL −${x.sl}%</span><span class="up">TP +${x.tp}%</span></div></div>`;
+    <div class="spread small mono" style="margin-top:3px;font-size:10px"><span class="down">SL −${x.sl}%${x.broker_stop ? " · broker" : ""}</span><span class="up">TP +${x.tp}%</span></div></div>`;
 }
 function pressuresHtml(p) {
   const defs = S.d.pressure_defs || [], pr = p.pressures || {};
@@ -457,6 +457,7 @@ function vSettings() {
     <div class="row" style="margin-top:14px;gap:22px">
       <label class="toggle"><input type="checkbox" data-path="worlds.${S.mode}.rules.allow_crypto" ${r.allow_crypto ? "checked" : ""}> Crypto autorisée</label>
       <label class="toggle"><input type="checkbox" data-path="worlds.${S.mode}.rules.allow_stocks" ${r.allow_stocks ? "checked" : ""}> Actions US autorisées</label>
+      <label class="toggle"><input type="checkbox" data-path="worlds.${S.mode}.rules.broker_stops" ${r.broker_stops !== false ? "checked" : ""}> Déposer aussi le stop-loss chez le broker (Alpaca) : protège même ordinateur éteint</label>
       <label class="toggle"><input type="checkbox" data-path="worlds.${S.mode}.rules.stock_when_open" ${r.stock_when_open !== false ? "checked" : ""}> Pression pour détenir au moins une action/ETF quand la bourse est ouverte</label>
       <label class="toggle"><input type="checkbox" data-path="worlds.${S.mode}.rules.memory_enabled" ${r.memory_enabled !== false ? "checked" : ""}> Mémoire entre les vies (la prochaine génération hérite de la sagesse)</label>
       ${live ? "" : `<label class="toggle"><input type="checkbox" data-path="market.offline_demo" ${c.market.offline_demo ? "checked" : ""}> Démo hors-ligne (marché synthétique accéléré, sans IA ni coût)</label>`}

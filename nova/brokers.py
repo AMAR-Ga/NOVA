@@ -127,6 +127,55 @@ class AlpacaBroker:
         a = self._req("GET", "/v2/account")
         return float(a.get("cash", 0)) / eurusd
 
+    # ---------------- stop-loss gardés chez le broker (actifs même quand NOVA est éteint)
+    supports_protect = True
+
+    @staticmethod
+    def _px(v, kind):
+        if kind == "stock":
+            return f"{v:.2f}" if v >= 1 else f"{v:.4f}"
+        return f"{v:.2f}" if v >= 100 else f"{v:.4f}" if v >= 1 else f"{v:.8f}".rstrip("0")
+
+    def position_qty(self, sym, kind):
+        try:
+            p = self._req("GET", f"/v2/positions/{sym + 'USD' if kind == 'crypto' else sym}")
+            return float(p.get("qty_available", p.get("qty", 0)))
+        except BrokerError:
+            return 0.0
+
+    def place_stop(self, sym, kind, qty, stop_usd):
+        """Ordre stop de vente déposé chez Alpaca. Crypto : stop-limite GTC (limite 1,5 % sous le stop).
+        Actions : stop GTC si quantité entière, sinon stop « day » (les fractions n'acceptent que day :
+        NOVA le redépose à chaque séance)."""
+        q = math.floor(qty * 1e9) / 1e9
+        body = {"symbol": self._sym(sym, kind), "qty": f"{q:.9f}".rstrip("0").rstrip("."), "side": "sell"}
+        if kind == "crypto":
+            body.update({"type": "stop_limit", "time_in_force": "gtc", "stop_price": self._px(stop_usd, kind),
+                         "limit_price": self._px(stop_usd * 0.985, kind)})
+        else:
+            whole = abs(q - round(q)) < 1e-9
+            body.update({"type": "stop", "time_in_force": "gtc" if whole else "day", "stop_price": self._px(stop_usd, kind)})
+        o = self._req("POST", "/v2/orders", body=body)
+        return o["id"]
+
+    def cancel(self, order_id):
+        try:
+            self._req("DELETE", f"/v2/orders/{order_id}")
+        except BrokerError as e:
+            if "404" not in str(e) and "422" not in str(e):
+                raise
+        for _ in range(10):  # attendre que l'annulation soit effective (sinon la quantité reste réservée)
+            o = self.order_status(order_id)
+            if o.get("status") in ("canceled", "filled", "expired", "rejected", "done_for_day"):
+                return o
+            time.sleep(0.5)
+        return self.order_status(order_id)
+
+    def order_status(self, order_id):
+        o = self._req("GET", f"/v2/orders/{order_id}")
+        return {"status": o.get("status"), "filled_qty": float(o.get("filled_qty") or 0),
+                "filled_avg_price": float(o.get("filled_avg_price") or 0)}
+
     def tradable(self):
         assets = self._req("GET", "/v2/assets", params={"asset_class": "crypto", "status": "active"})
         crypto = {a["symbol"].split("/")[0] for a in assets

@@ -619,7 +619,8 @@ class Engine:
                 part = min(1.0, (-a["cash_eur"] * 1.3 + 1) / max(val, 1e-9))
                 self._sell(w, a, biggest, part, broker, snap, "Vente forcée : le loyer a vidé mon cash", rules)
 
-        # ---- 4. réflexes TP/SL avec les prix du cycle
+        # ---- 4. réflexes TP/SL avec les prix du cycle (après vérification des stops chez le broker)
+        self._protect_sync(w, broker, snap, rules)
         if broker:
             prices = {s: x["price_eur"] for s, x in snap["assets"].items()}
             self._reflexes(w, broker, snap, prices, rules)
@@ -631,6 +632,7 @@ class Engine:
             self.busy[mode] = f"{a['name']} réfléchit…"
             self._decide(mode, w, a, snap, broker, cfg, demo)
 
+        self._protect_sync(w, broker, snap, rules)
         with self.lock:
             for a in self.alive_agents(w):
                 self._diversity(w, a, snap, demo)
@@ -769,6 +771,7 @@ class Engine:
             snap2 = dict(snap, assets={s: dict(snap.get("assets", {}).get(s, {}), price_eur=px) for s, px in prices.items()},
                          eurusd=eurusd)
             snap2.setdefault("stocks_open", snap.get("stocks_open", True))
+            self._protect_sync(w, broker, snap2, rules)
             fired = self._reflexes(w, broker, snap2, prices, rules)
             if fired:
                 # du cash vient d'être libéré : le bot se réveille dans les 2 minutes pour le réinvestir
@@ -1009,7 +1012,8 @@ class Engine:
             px = snap["assets"].get(s, {}).get("price_eur", p.get("last_price_eur", p["avg_price_eur"]))
             L.append(f"  {s} ({p['type']}) qté {p['qty']:.6g} | prix moyen {fmt_price(p['avg_price_eur'])} € | actuel {fmt_price(px)} € | "
                      f"valeur {p['qty'] * px:.2f} € | P&L {(px / p['avg_price_eur'] - 1) * 100:+.2f} %"
-                     + (f" | réflexes TP +{p['tp_pct']:g} % / SL −{p['sl_pct']:g} %" if p.get("tp_pct")
+                     + (f" | réflexes TP +{p['tp_pct']:g} % / SL −{p['sl_pct']:g} %"
+                        + (" (SL aussi déposé chez le broker)" if p.get("sl_order") else "") if p.get("tp_pct")
                         else " | AUCUN réflexe : ajoute-les avec `reflexes`, sans racheter"))
         if a["last_order_errors"]:
             L.append("ORDRES REFUSÉS AU CYCLE PRÉCÉDENT : " + " ; ".join(a["last_order_errors"]))
@@ -1332,6 +1336,19 @@ class Engine:
         if p["type"] == "stock" and snap and not snap.get("stocks_open"):
             a["last_order_errors"].append(f"vendre {sym} : marché actions fermé")
             return
+        if p.get("sl_order") and getattr(broker, "supports_protect", False):
+            try:
+                st = broker.cancel(p["sl_order"])
+            except Exception as e:
+                a["last_order_errors"].append(f"vendre {sym} : annulation du stop chez le broker impossible ({e})")
+                return
+            if st.get("filled_qty", 0) > 0:
+                self._reconcile_stop(w, a, sym, st, (snap or {}).get("eurusd", 1.08))
+                if sym not in a["positions"]:
+                    return
+                p = a["positions"][sym]
+            p.pop("sl_order", None)
+            p.pop("sl_stop_usd", None)
         qty = p["qty"] * part
         try:
             f = broker.sell(sym, p["type"], qty, price, (snap or {}).get("eurusd", 1.08))
@@ -1358,6 +1375,76 @@ class Engine:
             if pnl > 0.005:
                 self._reward_profit(w, a, pnl, sym, rules or self.rules(w["mode"]))
 
+    # ------------------------------------------------------------ stops gardés chez le broker
+    def _reconcile_stop(self, w, a, sym, st, eurusd):
+        """Le stop déposé chez le broker a été exécuté (souvent pendant que NOVA était éteint) : on met le registre à jour."""
+        p = a["positions"].get(sym)
+        if not p:
+            return
+        sold = min(p["qty"], st.get("filled_qty", 0))
+        if sold <= 0:
+            return
+        px = (st.get("filled_avg_price") or 0) / (eurusd or 1.08)
+        with self.lock:
+            proceeds = sold * px
+            pnl = proceeds - sold * p["avg_price_eur"]
+            a["cash_eur"] += proceeds
+            a["realized"] += pnl
+            p["qty"] -= sold
+            if p["qty"] * px < 0.01:
+                del a["positions"][sym]
+            else:
+                p.pop("sl_order", None)
+                p.pop("sl_stop_usd", None)
+            t = {"t": w["clock"], "real": time.time(), "agent": a["id"], "side": "VENTE", "symbol": sym, "qty": sold,
+                 "price_eur": px, "eur": proceeds, "fee": 0.0, "pnl": pnl,
+                 "reason": "Stop-loss exécuté chez le broker", "ref": "stop"}
+            self._log_trade(w, t)
+            self.event(w, "trade", f"STOP CHEZ LE BROKER : {sym} vendu {proceeds:.2f} € ({pnl:+.2f} €). Le filet de sécurité a fonctionné.", a["id"])
+
+    def _protect_sync(self, w, broker, snap, rules):
+        """Chaque position avec un stop-loss a aussi un ordre stop déposé chez le broker, au bon prix.
+        Vérifie au passage si un de ces stops a été exécuté."""
+        if not broker or not getattr(broker, "supports_protect", False) or not rules.get("broker_stops", True):
+            return
+        eurusd = (snap or {}).get("eurusd") or 1.08
+        for a in list(self.alive_agents(w)):
+            for sym in list(a["positions"]):
+                p = a["positions"].get(sym)
+                if not p:
+                    continue
+                try:
+                    if p.get("sl_order"):
+                        st = broker.order_status(p["sl_order"])
+                        if st.get("status") == "filled" or (st.get("filled_qty", 0) > 0 and st.get("status") in ("canceled", "expired", "done_for_day")):
+                            self._reconcile_stop(w, a, sym, st, eurusd)
+                            continue
+                        if st.get("status") in ("canceled", "expired", "rejected", "done_for_day"):
+                            p.pop("sl_order", None)
+                    if not p.get("sl_pct"):
+                        continue
+                    stop = p["avg_price_eur"] * (1 - p["sl_pct"] / 100) * eurusd
+                    if p.get("sl_order") and abs(stop - p.get("sl_stop_usd", 0)) / stop < 0.003:
+                        continue  # déjà en place au bon prix
+                    if p.get("sl_order"):
+                        st = broker.cancel(p["sl_order"])
+                        p.pop("sl_order", None)
+                        if st.get("filled_qty", 0) > 0:
+                            self._reconcile_stop(w, a, sym, st, eurusd)
+                            continue
+                    qty = min(p["qty"], broker.position_qty(sym, p["type"]))
+                    if qty <= 0:
+                        continue
+                    p["sl_order"] = broker.place_stop(sym, p["type"], qty, stop)
+                    p["sl_stop_usd"] = stop
+                    p.pop("sl_error", None)
+                except Exception as e:
+                    msg = str(e)[:160]
+                    if p.get("sl_error") != msg:
+                        p["sl_error"] = msg
+                        with self.lock:
+                            self.event(w, "error", f"Stop chez le broker impossible pour {sym} : {msg}", a["id"])
+
     def _log_trade(self, w, t):
         w["trades"].append(t)
         if len(w["trades"]) > 1000:
@@ -1380,7 +1467,7 @@ class Engine:
             for s, p in a["positions"].items():
                 px = snap["assets"][s]["price_eur"] if snap and s in snap["assets"] else p.get("last_price_eur", p["avg_price_eur"])
                 pos.append({"symbol": s, "type": p["type"], "qty": p["qty"], "avg": p["avg_price_eur"], "price": px,
-                        "tp": p.get("tp_pct"), "sl": p.get("sl_pct"),
+                        "tp": p.get("tp_pct"), "sl": p.get("sl_pct"), "broker_stop": bool(p.get("sl_order")),
                             "value": p["qty"] * px, "pnl_pct": (px / p["avg_price_eur"] - 1) * 100,
                             "pnl": p["qty"] * (px - p["avg_price_eur"])})
             agents.append({**{k: a[k] for k in ("id", "name", "kind", "parent", "strategy", "alive", "born", "died", "cash_eur",
