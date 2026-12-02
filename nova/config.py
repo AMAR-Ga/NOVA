@@ -53,7 +53,7 @@ DEFAULT_RULES = {
     "sim_slippage_pct": 0.05,       # glissement simulé
     "max_agents": 3,                # sous-agents simultanés max
     "agent_rent_ratio": 0.5,        # loyer d'un sous-agent = loyer × ratio × (capital agent / capital initial)
-    "universe_size": 25,            # nb de cryptos les plus échangées montrées au bot
+    "universe_size": 30,            # nb de cryptos les plus échangées montrées au bot (+ les principaux memecoins)
     # --- pressions et ambitions
     "target_exposure_pct": 80,      # part du capital qui doit être investie (sinon : pression « cash dormant »)
     "target_positions": 3,          # nombre de positions visé (sinon : pression « diversification »)

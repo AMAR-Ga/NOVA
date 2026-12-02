@@ -11,7 +11,7 @@ from . import skills
 from . import lives as livesmod
 from .brokers import BrokerError, cached_tradable, make_broker, PAPER_BROKERS, LIVE_BROKERS
 from .config import load_state, save_state
-from .market import Market, families as asset_families
+from .market import Market, families as asset_families, exchange_of, exchange_open
 
 RANKS = [
     {"name": "Larve", "xp": 0, "rent_mult": 1.00, "pos_bonus": -10, "brain": "base", "spawn": False},
@@ -553,7 +553,7 @@ class Engine:
             w["clock"] += elapsed
             w["tick_count"] += 1
             self._update_market_index(w, snap)
-            w["stocks_open"] = snap.get("stocks_open")
+            w["stocks_open"] = any(x["type"] == "stock" and x.get("open") for x in snap["assets"].values())
             dying = []
             for a in self.alive_agents(w):
                 if not a.get("mkt_ref"):
@@ -964,7 +964,7 @@ class Engine:
                          f"famille(s) : {', '.join(a.get('families_held') or []) or 'aucune'} (objectif ≥ {rules.get('target_families', 2)})"
                          + (f", corrélation moyenne {a['corr']:+.2f}" + (" → tes positions bougent ENSEMBLE, diversification illusoire" if a["corr"] > 0.6 else "")
                             if a.get("corr") is not None else "")
-                         + (" — bourse US ouverte et AUCUNE action/ETF détenu" if snap.get("stocks_open") and rules.get("stock_when_open", True)
+                         + (" — une bourse est ouverte et tu ne détiens AUCUNE action/ETF" if w.get("stocks_open") and rules.get("stock_when_open", True)
                             and rules.get("allow_stocks", True) and not any(x["type"] == "stock" for x in a["positions"].values()) else "")),
             "marche": (f"toi {mine:+.2f} % depuis ta naissance vs le marché {btc:+.2f} % (panier à parts égales de tout le radar) → "
                        + ("tu le BATS" if mine >= btc else f"tu as {btc - mine:.2f} points de RETARD")) if btc is not None else "référence en cours de calcul",
@@ -1006,7 +1006,11 @@ class Engine:
         L.append(f"Défaut si tu ne précises rien à l'achat : TP +{rules.get('default_tp_pct', 12)} %, SL −{rules.get('default_sl_pct', 7)} %.")
         L.append(f"LIMITES : position max {self.max_pos_pct(rules, a)} % de ta valeur par actif, ordre max {rules['max_order_eur']:.2f} €, "
                  f"ordre min {'5' if 'binance' in cfg['worlds'][w['mode']]['broker'] and not snap.get('offline') else '1'} €. "
-                 f"Marché actions US : {'OUVERT' if snap['stocks_open'] else 'FERMÉ'}.")
+                 "Tu peux trader TOUT actif que ton broker accepte, même absent du radar : utilise l'outil `chercher` pour le trouver.")
+        exs = snap.get("exchanges") or {}
+        if exs:
+            L.append("BOURSES : " + " | ".join(f"{e['name'].split(' (')[0]} {'OUVERTE' if e['open'] else 'fermée'} ({e['hours']})"
+                                                for e in exs.values()) + " | Crypto : 24 h/24.")
         L.append("POSITIONS :" if a["positions"] else "POSITIONS : aucune")
         for s, p in a["positions"].items():
             px = snap["assets"].get(s, {}).get("price_eur", p.get("last_price_eur", p["avg_price_eur"]))
@@ -1035,7 +1039,8 @@ class Engine:
         groups = {}
         for sym_, x in snap["assets"].items():
             groups.setdefault(fam.get(sym_, "autres"), []).append((sym_, x))
-        order = ["grosses cryptos", "autres cryptos", "indices", "secteurs", "matières premières et obligations", "actions"]
+        order = ["grosses cryptos", "autres cryptos", "memecoins", "indices", "secteurs", "matières premières et obligations",
+                 "actions US", "actions Europe", "actions Asie"]
         L.append("VUE D'ENSEMBLE DU MARCHÉ (toutes familles ; aucun actif n'est privilégié, l'ordre des listes ne veut rien dire) :")
         for g in order + [g for g in groups if g not in order]:
             items = groups.get(g)
@@ -1055,7 +1060,8 @@ class Engine:
                 continue
             L.append(f"  [{g}]")
             for sym_, x in sorted(items):
-                L.append(f"    {sym_} | {fmt_price(x['price_eur'])} | {x['ch1h']:+.2f} | {x['ch24h']:+.2f} | {x['ch7d']:+.2f} | {x['vol']:.2f}")
+                L.append(f"    {sym_} | {fmt_price(x['price_eur'])} | {x['ch1h']:+.2f} | {x['ch24h']:+.2f} | {x['ch7d']:+.2f} | {x['vol']:.2f}"
+                         + ("" if x.get("open", True) else " | bourse fermée"))
         return "\n".join(L)
 
     def _model_for(self, a, cfg):
@@ -1107,6 +1113,33 @@ class Engine:
                 keys = next((cfg["brokers"][k] for k in ("alpaca_paper", "alpaca_live")
                              if cfg["brokers"][k].get("key") and cfg["brokers"][k].get("secret")), None)
                 return skills.fetch_news(sym, kind_of(sym), keys)
+            if name == "chercher":
+                q = str(inp.get("requete", "")).strip()
+                if not q:
+                    return "chercher : précise un nom ou un symbole."
+                if demo:
+                    hits = [s_ for s_ in snap["assets"] if q.upper() in s_.upper()]
+                    return "Démo hors-ligne : seuls les actifs du marché synthétique existent. " + (", ".join(hits) or "aucun résultat")
+                res = self.market.search(q, snap.get("eurusd") or 1.08)
+                if isinstance(res, str):
+                    return res
+                if not res:
+                    return f"Aucun actif trouvé pour « {q} »."
+                lines = [f"RÉSULTATS pour « {q} » (achète avec le symbole exact ; s'il n'est pas dans ton radar, il y sera ajouté) :"]
+                for r in res:
+                    extra_ = ""
+                    if "prix_eur" in r:
+                        extra_ = f" — {r['prix_eur']:.6g} €, 24 h {r['ch24h']:+.1f} %, volume {r['volume_m']:.0f} M$"
+                    if "ouverte" in r:
+                        extra_ += " — bourse ouverte" if r["ouverte"] else " — bourse fermée"
+                    lines.append(f"  {r['symbole']} | {r['nom']} | {r['type']} | {r['bourse']}{extra_}")
+                try:
+                    us_only = getattr(self._broker(w["mode"], cfg), "stock_us_only", False)
+                except Exception:
+                    us_only = False
+                if us_only:
+                    lines.append("  Attention : ton broker actuel n'accepte que les actions américaines (sans suffixe).")
+                return "\n".join(lines)
             if name == "scanner":
                 series = {}
                 for s_, x in snap["assets"].items():
@@ -1271,15 +1304,26 @@ class Engine:
     def _buy(self, w, a, o, broker, snap, rules, cfg):
         sym = str(o.get("symbole", "")).upper().strip().replace("/USD", "").replace("USDT", "")
         x = snap["assets"].get(sym)
+        if not x and not snap.get("offline"):
+            try:
+                x = self.market.quote(sym, snap["eurusd"])
+            except Exception:
+                x = None
+            if x:
+                snap["assets"][sym] = x
+                if sym not in a["watchlist"]:
+                    a["watchlist"] = (a["watchlist"] + [sym])[-15:]
         err = None
         try:
             amt = float(o.get("montant_eur") or 0)
         except (TypeError, ValueError):
             amt = 0
         if not x:
-            err = "actif absent du marché fourni"
-        elif x["type"] == "stock" and not snap["stocks_open"]:
-            err = "marché actions fermé"
+            err = "actif introuvable (vérifie le symbole avec `chercher`)"
+        elif x["type"] == "stock" and not x.get("open", snap.get("stocks_open")):
+            err = "sa bourse est fermée en ce moment"
+        elif x["type"] == "stock" and getattr(broker, "stock_us_only", False) and exchange_of(sym) != "US":
+            err = "ton broker actuel ne trade que les actions américaines (le simulateur interne, lui, accepte tout)"
         elif x["type"] not in getattr(broker, "supports", {"crypto", "stock"}):
             err = f"le broker ne gère pas les actifs de type {x['type']}"
         if not err:
@@ -1333,8 +1377,8 @@ class Engine:
             return
         x = (snap or {}).get("assets", {}).get(sym)
         price = x["price_eur"] if x else p.get("last_price_eur", p["avg_price_eur"])
-        if p["type"] == "stock" and snap and not snap.get("stocks_open"):
-            a["last_order_errors"].append(f"vendre {sym} : marché actions fermé")
+        if p["type"] == "stock" and not (x.get("open") if x and "open" in x else exchange_open(exchange_of(sym))):
+            a["last_order_errors"].append(f"vendre {sym} : sa bourse est fermée")
             return
         if p.get("sl_order") and getattr(broker, "supports_protect", False):
             try:
@@ -1504,6 +1548,7 @@ class Engine:
             "wake_reason": w.get("wake_reason") or "", "wake_minutes": w.get("wake_minutes"),
             "busy": self.busy[mode], "demo": bool(demo), "market": market,
             "stocks_open": snap["stocks_open"] if snap else None, "eurusd": snap["eurusd"] if snap else None,
+            "exchanges": snap.get("exchanges") if snap else None,
             "total_equity": sum(a["equity"] for a in agents if a["alive"]), "day_start_equity": w["day_start_equity"],
             "ranks": RANKS, "arm_phrase": LIVE_ARM_PHRASE,
             "pressure_defs": [{"key": k, "label": l, "weight": wt} for k, l, wt in self.PRESSURES],

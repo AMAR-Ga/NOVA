@@ -69,6 +69,7 @@ class SimBroker:
 
 class AlpacaBroker:
     supports = {"crypto", "stock"}
+    stock_us_only = True  # Alpaca ne donne accès qu'aux bourses américaines
 
     def __init__(self, key, secret, paper):
         if not key or not secret:
@@ -180,7 +181,7 @@ class AlpacaBroker:
         assets = self._req("GET", "/v2/assets", params={"asset_class": "crypto", "status": "active"})
         crypto = {a["symbol"].split("/")[0] for a in assets
                   if a.get("tradable") and a.get("symbol", "").endswith("/USD")}
-        return {"crypto": crypto, "stock": None}  # actions US : quasiment toutes négociables
+        return {"crypto": crypto, "stock": None, "stock_us_only": True}  # actions US : quasiment toutes négociables
 
 
 class BinanceBroker:

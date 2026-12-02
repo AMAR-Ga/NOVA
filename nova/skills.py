@@ -35,6 +35,14 @@ TOOLS = [
         "input_schema": {"type": "object", "properties": {"symbole": {"type": "string"}}, "required": ["symbole"]},
     },
     {
+        "name": "chercher",
+        "description": "Cherche n'importe quel actif dans le monde par son nom ou son symbole : cryptos et memecoins "
+                       "(Binance), actions, ETF et indices de toutes les bourses (New York, Paris, Francfort, Amsterdam, "
+                       "Londres, Zurich, Tokyo, Hong Kong…). Tu peux ensuite l'acheter avec son symbole exact.",
+        "input_schema": {"type": "object", "properties": {"requete": {"type": "string", "description": "Nom ou symbole, ex. « LVMH », « uranium ETF », « FLOKI »."}},
+                         "required": ["requete"]},
+    },
+    {
         "name": "scanner",
         "description": "Repère dans le marché des configurations techniques classiques : cassure du plus haut 24 h, "
                        "survente (RSI bas) qui rebondit, compression de volatilité, accélération de tendance. "

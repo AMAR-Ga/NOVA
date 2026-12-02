@@ -161,7 +161,7 @@ function vDash() {
   </section>
   <section class="row2" style="margin-top:16px">
     <div class="wide panel"><h3>Derniers évènements</h3><div class="feed scroll">${feed(d.events.slice(-25).reverse())}</div></div>
-    <div class="side panel"><h3>Marché <span class="r">actions US ${d.stocks_open == null ? "?" : d.stocks_open ? "ouvertes" : "fermées"}</span></h3>${marketTable()}</div>
+    <div class="side panel"><h3>Marché <span class="r">${d.exchanges ? Object.values(d.exchanges).filter(e => e.open).map(e => esc(e.name.split(" (")[0])).join(", ") || "bourses fermées" : ""}${d.exchanges ? " · crypto 24 h/24" : ""}</span></h3>${marketTable()}</div>
   </section>`;
 }
 function vBirth() {
