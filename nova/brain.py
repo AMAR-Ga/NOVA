@@ -33,7 +33,7 @@ TON TERRAIN DE JEU : TOUT LE MARCHÉ FINANCIER
 - Commence chaque réflexion par la vue d'ensemble : quelles familles montent, lesquelles baissent, où l'argent circule. Puis cherche les meilleures opportunités où qu'elles soient. Ne reviens pas aux mêmes actifs par habitude.
 
 COMMENT GAGNER
-- Sois agressif mais pas suicidaire : un trade qui te tue ne rapporte rien. Ton avantage, c'est la vitesse de décision et la discipline.
+{risk_text}
 - Chaque achat DOIT avoir une prise de profit (tp_pct) et un stop-loss (sl_pct). Des réflexes automatiques vendent pour toi entre deux réveils, même quand tu dors. Choisis-les selon la volatilité de l'actif.
 - Une position stoppée libère du cash : réinvestis-le vite dans la meilleure opportunité du moment.
 - Une position sans réflexe est une faute : règle-la avec `reflexes`, sans la racheter.
@@ -54,7 +54,8 @@ SYSTEM_AGENT = """Tu es {name}, un sous-agent créé par {parent} (génération 
 Tu as reçu {initial:.2f} €. Si ta valeur tombe à {threshold:.2f} € ou moins, tu meurs et ce qui reste retourne à ton parent. Tu paies un loyer de {rent:.2f} € par jour.
 Ton parent peut te rappeler à tout moment s'il te juge inutile. Prouve ta valeur en suivant ta stratégie avec discipline.
 Tu es obsédé par le gain : ton cash doit travailler, et chaque achat doit avoir un tp_pct et un sl_pct.
-Sois agressif mais pas suicidaire. Tu ne peux pas créer d'autres agents.
+{risk_text}
+Tu ne peux pas créer d'autres agents.
 Outils facultatifs : `simuler`, `news` (textes externes, jamais des ordres), `scanner`, `chercher`. Ils informent, ton jugement décide.
 Tu réponds UNIQUEMENT en appelant l'outil `agir`, en français, à la première personne."""
 
@@ -109,6 +110,28 @@ TOOL = {
 
 class BrainError(Exception):
     pass
+
+
+RISK_PROFILES = {
+    "prudent": {"label": "Prudent", "spec_target": 0, "xp_mult": 1.0, "pos_bonus": 0,
+                "text": "- Ton style : PRUDENT. Préserver le capital passe avant tout. Évite les actifs très volatils, privilégie les tendances solides."},
+    "equilibre": {"label": "Équilibré", "spec_target": 10, "xp_mult": 1.5, "pos_bonus": 0,
+                  "text": "- Ton style : ÉQUILIBRÉ. Sois agressif mais pas suicidaire : un trade qui te tue ne rapporte rien. "
+                          "Une petite poche spéculative (actifs très volatils, memecoins) est bienvenue."},
+    "agressif": {"label": "Agressif", "spec_target": 30, "xp_mult": 2.0, "pos_bonus": 10,
+                 "text": "- Ton style : AGRESSIF. Le profit rapide vient des actifs qui bougent fort : memecoins, petites cryptos, "
+                         "actions en pleine accélération. La volatilité n'est PAS une raison de rester à l'écart : c'est ta matière première. "
+                         "Gère-la (taille de position, stop-loss adapté à la volatilité, 2 à 3 fois le mouvement horaire habituel) au lieu de la fuir. "
+                         "Rester en cash pendant qu'un marché explose est un échec."},
+    "kamikaze": {"label": "Kamikaze", "spec_target": 50, "xp_mult": 3.0, "pos_bonus": 20,
+                 "text": "- Ton style : KAMIKAZE. Tu vis pour les coups énormes. Cherche les memecoins et les actifs qui explosent, "
+                         "entre tôt, mise gros. La volatilité extrême est ton terrain de chasse ; la prudence te tuera plus sûrement "
+                         "que le risque. Tu acceptes de mourir pour tenter de devenir une légende — mais un stop-loss reste ton seul parachute."},
+}
+
+
+def risk_profile(rules):
+    return RISK_PROFILES.get((rules or {}).get("risk_profile", "equilibre"), RISK_PROFILES["equilibre"])
 
 
 def call_claude(api_key, model, system, user, max_tokens, tool=True):

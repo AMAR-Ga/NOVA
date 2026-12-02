@@ -140,6 +140,7 @@ class Engine:
         ("survie", "Mort", 0.25), ("loyer", "Loyer", 0.06), ("palier", "Palier", 0.15),
         ("cash", "Cash dormant", 0.15), ("diversif", "Diversification", 0.12),
         ("marche", "Retard sur le marché", 0.12), ("faim", "Faim de record", 0.10), ("chute", "Chute", 0.05),
+        ("audace", "Manque d'audace", 0.12),
     ]
 
     def exposure_pct(self, a, eq):
@@ -222,6 +223,8 @@ class Engine:
         p["diversif"] = min(1, 0.35 * pos_short + 0.35 * fam_short + 0.3 * corr_p + (0.3 if no_stock else 0))
         mine, bench = self.btc_perf(w, a)
         p["marche"] = 0.0 if bench is None else min(1, max(0, (bench - mine) / 5))
+        target_spec = brainmod.risk_profile(rules)["spec_target"]
+        p["audace"] = min(1, max(0, (target_spec - a.get("spec_pct", 0)) / target_spec)) if target_spec else 0.0
         last_gain = max(a.get("last_record", a["born"]), a.get("last_gain", 0))
         p["faim"] = min(1, max(0, (w["clock"] - last_gain) / DAY))
         p["chute"] = min(1, max(0, (a["peak"] - eq) / max(1e-6, a["peak"]) * 4))
@@ -251,8 +254,22 @@ class Engine:
                 "worst": {"symbol": worst["symbol"], "pnl": worst["pnl"]} if worst else None,
                 "pnl": sum(t["pnl"] for t in closed)}
 
+    SPEC_VOL = 1.2  # % de volatilité horaire au-delà duquel un actif est « spéculatif »
+
+    def spec_pct(self, a, snap=None):
+        """Part du capital placée sur des actifs très volatils (memecoins ou volatilité horaire forte)."""
+        from .market import MEMECOINS
+        eq = self.equity(a, snap)
+        tot = 0.0
+        for s_, p in a["positions"].items():
+            x = (snap or {}).get("assets", {}).get(s_, {})
+            vol = x.get("vol", p.get("last_vol", 0))
+            if s_ in MEMECOINS or vol >= self.SPEC_VOL:
+                tot += p["qty"] * x.get("price_eur", p.get("last_price_eur", p["avg_price_eur"]))
+        return tot / max(eq, 1e-9) * 100
+
     def max_pos_pct(self, rules, a):
-        bonus = RANKS[a["rank"]]["pos_bonus"] if a["kind"] == "prime" else 0
+        bonus = (RANKS[a["rank"]]["pos_bonus"] if a["kind"] == "prime" else 0) + brainmod.risk_profile(rules)["pos_bonus"]
         return max(10, min(90, rules["max_position_pct"] + bonus))
 
     # ================================================================ cycle de vie
@@ -573,6 +590,7 @@ class Engine:
                 for s, p in a["positions"].items():
                     if s in snap["assets"]:
                         p["last_price_eur"] = snap["assets"][s]["price_eur"]
+                        p["last_vol"] = snap["assets"][s].get("vol", 0)
                 rent = self.rent_rate(w, a) * elapsed / DAY
                 if rent > 0:
                     a["cash_eur"] -= rent
@@ -602,6 +620,7 @@ class Engine:
                             a["idle_xp_lost"] = a.get("idle_xp_lost", 0) + min(lost, a["xp"])
                             self._add_xp(w, a, -lost)
                 self._diversity(w, a, snap, demo)
+                a["spec_pct"] = self.spec_pct(a, snap)
                 a["stress"] = self.stress(w, a, eq, rules)
             # journée et perte max
             day = dt.datetime.fromtimestamp(w["clock"]).strftime("%Y-%m-%d")
@@ -647,6 +666,7 @@ class Engine:
         with self.lock:
             for a in self.alive_agents(w):
                 self._diversity(w, a, snap, demo)
+                a["spec_pct"] = self.spec_pct(a, snap)
                 a["stress"] = self.stress(w, a, self.equity(a, snap), rules)
         self._record(w)
 
@@ -682,6 +702,11 @@ class Engine:
     def _reward_profit(self, w, a, pnl, sym, rules):
         """Récompense un bénéfice encaissé (pas seulement un nouveau record), avec bonus de série."""
         xp = pnl * rules.get("profit_xp_per_eur", 15)
+        from .market import MEMECOINS
+        buy = next((t for t in reversed(w["trades"]) if t["agent"] == a["id"] and t["symbol"] == sym and t["side"] == "ACHAT"), None)
+        spec = sym in MEMECOINS or bool(buy and buy.get("spec"))
+        mult = brainmod.risk_profile(rules)["xp_mult"] if spec else 1.0
+        xp *= mult
         st = self.trade_stats(w, a["id"])
         bonus = 0
         if st["streak_win"] and st["streak"] >= 2:
@@ -696,6 +721,7 @@ class Engine:
         if target:
             self._add_xp(w, target, xp + bonus)
         self.event(w, "rank", f"Bénéfice encaissé sur {sym} : +{pnl:.2f} € → +{xp + bonus:.0f} XP"
+                   + (f" (×{mult:g} : trade spéculatif)" if mult > 1 else "")
                    + (f" (dont {bonus:.0f} de bonus pour {st['streak']} gains d'affilée)" if bonus else "") + ".", a["id"])
 
     def _missions(self, w, a, eq, rules):
@@ -981,6 +1007,9 @@ class Engine:
                        + ("tu le BATS" if mine >= btc else f"tu as {btc - mine:.2f} points de RETARD")) if btc is not None else "référence en cours de calcul",
             "faim": f"{hours_no_record:.1f} h sans nouveau record ni bénéfice encaissé",
             "palier": "voir objectif ci-dessous", "loyer": f"{rent:.2f} €/jour", "chute": f"{(a['peak'] - eq):.2f} € sous ton record",
+            "audace": (f"poche spéculative (memecoins, actifs à plus de {self.SPEC_VOL} % de volatilité horaire) : "
+                       f"{a.get('spec_pct', 0):.0f} % de ton capital, objectif ≥ {brainmod.risk_profile(rules)['spec_target']} % "
+                       f"(style {brainmod.risk_profile(rules)['label']} ; bénéfices spéculatifs ×{brainmod.risk_profile(rules)['xp_mult']:g} en XP)"),
         }
         for k, lbl, _ in self.PRESSURES:
             if k in pr:
@@ -1185,10 +1214,12 @@ class Engine:
                                                           target_exp=rules.get("target_exposure_pct", 80),
                                                           idle_ok=100 - rules.get("target_exposure_pct", 80),
                                                           target_pos=rules.get("target_positions", 3),
-                                                          target_fam=rules.get("target_families", 2))
+                                                          target_fam=rules.get("target_families", 2),
+                                                          risk_text=brainmod.risk_profile(rules)["text"])
                 else:
                     parent = w["agents"].get(a["parent"], {})
-                    system = brainmod.SYSTEM_AGENT.format(name=a["name"], parent=parent.get("name", "?"), gen=w["generation"],
+                    system = brainmod.SYSTEM_AGENT.format(risk_text=brainmod.risk_profile(rules)["text"],
+                                                          name=a["name"], parent=parent.get("name", "?"), gen=w["generation"],
                                                           strategy=a["strategy"], initial=a["allocated"],
                                                           threshold=a["threshold"], rent=a["rent_base"])
                 d, usage, consulted = brainmod.decide_with_tools(
@@ -1382,7 +1413,9 @@ class Engine:
             a["positions"][sym]["tp_pct"], a["positions"][sym]["sl_pct"] = tp, sl
             if f.get("venue"):
                 a["positions"][sym]["venue"] = f["venue"]
-            t = {"t": w["clock"], "real": time.time(), "agent": a["id"], "side": "ACHAT", "symbol": sym, "qty": f["qty"], "price_eur": f["price_eur"],
+            from .market import MEMECOINS
+            t = {"spec": bool(sym in MEMECOINS or x.get("vol", 0) >= self.SPEC_VOL),
+                 "t": w["clock"], "real": time.time(), "agent": a["id"], "side": "ACHAT", "symbol": sym, "qty": f["qty"], "price_eur": f["price_eur"],
                  "eur": amt_final, "fee": f["fee_eur"], "pnl": None, "reason": (o.get("raison") or "")[:200], "ref": f["ref"]}
             self._log_trade(w, t)
             self.event(w, "trade", f"ACHAT {sym} — {amt_final:.2f} € à {fmt_price(f['price_eur'])} € (TP +{tp:g} %, SL −{sl:g} %). {t['reason']}", a["id"])
@@ -1544,6 +1577,7 @@ class Engine:
                              "max_pos_pct": self.max_pos_pct(rules, a), "model": self._model_for(a, cfg),
                              "can_spawn": r["spawn"], "pressures": a.get("pressures", {}),
                              "families_held": a.get("families_held", []), "corr": a.get("corr"),
+                             "spec_pct": a.get("spec_pct", 0),
                              "exposure": self.exposure_pct(a, eq) if a["alive"] else 0,
                              "btc_perf": self.btc_perf(w, a)[1] if a["alive"] else None,
                              "my_perf": self.btc_perf(w, a)[0] if a["alive"] else None,

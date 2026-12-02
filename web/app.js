@@ -199,6 +199,7 @@ function pressuresHtml(p) {
     faim: `${nf((S.d.clock - p.last_record) / 3600, 1)} h sans record`,
     palier: p.mission ? `objectif ${eur(p.mission.target)}` : "",
     loyer: eur(p.rent_now) + "/j", chute: eur(Math.max(0, p.peak - p.equity)) + " sous le record",
+    audace: `${nf(p.spec_pct || 0, 0)} % en actifs spéculatifs`,
   };
   return defs.map(d => { const v = Math.round((pr[d.key] || 0) * 100); return `<div class="meter" style="margin-top:10px"><div class="lbl"><span>${esc(d.label)} <span style="opacity:.7">· ${esc(det[d.key] || "")}</span></span><b style="color:${v >= 70 ? "var(--red-t)" : v >= 35 ? "var(--orange)" : "var(--txt)"}">${v}</b></div><div class="bar ${v >= 70 ? "hot" : v >= 35 ? "stress" : "calm"}"><i style="width:${v}%"></i></div></div>`; }).join("")
     + (p.idle_xp_lost > 0.5 ? `<p class="small" style="color:var(--orange);margin:10px 0 0">XP perdus à cause du cash dormant : ${nf(p.idle_xp_lost, 0)}</p>` : "");
@@ -450,6 +451,12 @@ function vSettings() {
   <div class="panel"><h3>Apparence</h3>
     <div class="spread"><div><div style="font-weight:600">Thème</div><div class="small muted">Enregistré sur cet appareil.</div></div>
     <span class="seg" role="group" aria-label="Thème">${[["light", "Clair"], ["dark", "Sombre"], ["auto", "Automatique"]].map(([k, l]) => `<button data-theme-set="${k}" class="${th === k ? "on" : ""}">${l}</button>`).join("")}</span></div>
+  </div>
+  <div class="panel"><h3>Appétit pour le risque <span class="r">monde ${live ? "Réel" : "Simulation"}</span></h3>
+    <div class="form-grid"><div class="field"><label>Style du bot</label>
+      <select data-path="worlds.${S.mode}.rules.risk_profile">${[["prudent", "Prudent — préserver le capital"], ["equilibre", "Équilibré — petite poche spéculative (10 %)"], ["agressif", "Agressif — memecoins et actifs explosifs (30 %), XP ×2"], ["kamikaze", "Kamikaze — tout pour les coups énormes (50 %), XP ×3"]].map(([k, l]) => `<option value="${k}" ${(r.risk_profile || "equilibre") === k ? "selected" : ""}>${l}</option>`).join("")}</select>
+      <span class="hint">Change son discours, la part de son capital qu'il doit oser sur des actifs très volatils (pression « Manque d'audace »), la taille maximale de ses positions et l'XP de ses gains spéculatifs. Plus de risque = plus de chances de gros gains… et de mourir vite.</span></div></div>
+    <div class="row" style="margin-top:12px"><button class="btn primary" data-save="1">Enregistrer</button></div>
   </div>
   <div class="panel"><h3>Règles du monde ${live ? "Réel" : "Simulation"} <span class="r small muted">change de monde en haut pour régler l'autre</span></h3>
     <div class="form-grid">${RULES.map(([k, l, h]) => `<div class="field"><label>${l}</label><input type="number" step="any" data-path="worlds.${S.mode}.rules.${k}" value="${r[k] ?? ""}"><span class="hint">${h}</span></div>`).join("")}

@@ -71,6 +71,8 @@ DEFAULT_RULES = {
     "wake_min_minutes": 5,          # le bot ne peut pas se réveiller plus souvent
     "wake_max_minutes": 240,        # ni dormir plus longtemps
     "wake_move_pct": 5,             # réveil forcé si une position bouge de plus de X % depuis sa dernière pensée
+    # --- appétit pour le risque : prudent | equilibre | agressif | kamikaze
+    "risk_profile": "equilibre",
     # --- mémoire entre les vies
     "memory_enabled": True,         # la prochaine génération hérite de la sagesse de la lignée
     # --- récompenses
@@ -103,9 +105,9 @@ DEFAULT_CONFIG = {
         "binance_live": {"key": "", "secret": ""},
     },
     "worlds": {
-        "paper": {"broker": "sim", "rules": copy.deepcopy(DEFAULT_RULES)},
+        "paper": {"broker": "sim", "rules": dict(copy.deepcopy(DEFAULT_RULES), risk_profile="agressif")},
         "live": {"broker": "alpaca_live", "armed": False,
-                 "rules": dict(copy.deepcopy(DEFAULT_RULES), max_order_eur=10.0, max_daily_loss_pct=15)},
+                 "rules": dict(copy.deepcopy(DEFAULT_RULES), max_order_eur=10.0, max_daily_loss_pct=15, risk_profile="prudent")},
     },
     "market": {"offline_demo": False},
 }
