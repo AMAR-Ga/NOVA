@@ -180,7 +180,7 @@ function vBirth() {
 function positionsTable(pos) {
   if (!pos.length) return `<div class="empty">Aucune position : tout est en cash.</div>`;
   return `<table><tr><th>Actif</th><th>Quantité</th><th>Prix moyen</th><th>Prix actuel</th><th>Valeur</th><th>P&L</th><th>Réflexes</th></tr>
-  ${pos.map(x => `<tr><td><b>${esc(x.symbol)}</b> <span class="muted">${x.type === "stock" ? "action" : "crypto"}</span></td><td>${x.qty.toPrecision(5)}</td>
+  ${pos.map(x => `<tr><td><b>${esc(x.symbol)}</b> <span class="muted">${x.type === "stock" ? "action" : "crypto"}${x.venue === "sim" ? " · simulée" : x.venue === "primary" ? " · broker" : ""}</span></td><td>${x.qty.toPrecision(5)}</td>
   <td>${price(x.avg)}</td><td>${price(x.price)}</td><td>${eur(x.value)}</td><td class="${cls(x.pnl)}">${sgn(x.pnl_pct)} (${eur(x.pnl)})</td>
   <td>${x.tp ? reflexBar(x) : `<span class="muted">aucun</span>`}</td></tr>`).join("")}</table>`;
 }

@@ -266,6 +266,65 @@ class BinanceBroker:
         return 0.0
 
 
+class RoutingBroker:
+    """Simulation uniquement : chaque ordre passe par le broker de démo (Alpaca Paper, Binance Testnet) quand il
+    sait trader l'actif, sinon par le simulateur interne (vrais prix). Le bot peut ainsi tout trader en démo."""
+    supports = {"crypto", "stock"}
+    stock_us_only = False
+
+    def __init__(self, primary, sim):
+        self.primary, self.sim = primary, sim
+        self.name = primary.name
+        self.supports_protect = getattr(primary, "supports_protect", False)
+        try:
+            self._ok = cached_tradable(primary)
+        except Exception:
+            self._ok = {"crypto": None, "stock": None}
+
+    def venue_for(self, sym, kind):
+        if kind not in getattr(self.primary, "supports", set()):
+            return "sim"
+        if kind == "stock" and getattr(self.primary, "stock_us_only", False) and "." in sym:
+            return "sim"
+        allowed = self._ok.get(kind)
+        if allowed is not None and sym not in allowed:
+            return "sim"
+        return "primary"
+
+    def _b(self, sym, kind):
+        return self.primary if self.venue_for(sym, kind) == "primary" else self.sim
+
+    def buy(self, sym, kind, eur, price_eur, eurusd):
+        f = self._b(sym, kind).buy(sym, kind, eur, price_eur, eurusd)
+        f["venue"] = self.venue_for(sym, kind)
+        return f
+
+    def sell(self, sym, kind, qty, price_eur, eurusd):
+        return self._b(sym, kind).sell(sym, kind, qty, price_eur, eurusd)
+
+    def tradable(self):
+        return {"crypto": None, "stock": None}
+
+    def test(self):
+        return self.primary.test()
+
+    # stops chez le broker : seulement pour les positions tenues chez le broker de démo
+    def protects(self, sym, kind):
+        return self.supports_protect and self.venue_for(sym, kind) == "primary"
+
+    def position_qty(self, sym, kind):
+        return self.primary.position_qty(sym, kind)
+
+    def place_stop(self, *a):
+        return self.primary.place_stop(*a)
+
+    def cancel(self, oid):
+        return self.primary.cancel(oid)
+
+    def order_status(self, oid):
+        return self.primary.order_status(oid)
+
+
 def make_broker(name, config, rules):
     b = config["brokers"]
     if name == "sim":

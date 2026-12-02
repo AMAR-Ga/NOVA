@@ -9,7 +9,7 @@ import traceback
 from . import brain as brainmod
 from . import skills
 from . import lives as livesmod
-from .brokers import BrokerError, cached_tradable, make_broker, PAPER_BROKERS, LIVE_BROKERS
+from .brokers import BrokerError, RoutingBroker, SimBroker, cached_tradable, make_broker, PAPER_BROKERS, LIVE_BROKERS
 from .config import load_state, save_state
 from .market import Market, families as asset_families, exchange_of, exchange_open
 
@@ -471,7 +471,10 @@ class Engine:
             raise BrokerError(f"Le broker {name} n'est pas autorisé dans ce mode.")
         if mode == "paper" and cfg["market"].get("offline_demo"):
             return make_broker("sim", cfg, wc["rules"])
-        return make_broker(name, cfg, wc["rules"])
+        b = make_broker(name, cfg, wc["rules"])
+        if mode == "paper" and name != "sim" and wc["rules"].get("route_to_sim", True):
+            return RoutingBroker(b, SimBroker(wc["rules"]))
+        return b
 
     # ================================================================ tick
     def tick(self, mode):
@@ -532,6 +535,7 @@ class Engine:
             for s in a.get("watchlist", []):
                 extra.setdefault(s, "auto")
         snap = self.market.snapshot(rules, extra, offline=demo, allowed=allowed)
+        snap["us_only"] = bool((allowed or {}).get("stock_us_only"))
         snap["broker"] = broker.name if broker else None
         self.snaps[mode] = snap
         with self.lock:
@@ -558,6 +562,13 @@ class Engine:
             for a in self.alive_agents(w):
                 if not a.get("mkt_ref"):
                     a["mkt_ref"] = w["mkt_index"]
+                # reliquats négligeables (moins de 0,50 €) : on les retire pour ne pas fausser le nombre de positions
+                for sym_ in list(a["positions"]):
+                    p_ = a["positions"][sym_]
+                    px_ = snap["assets"].get(sym_, {}).get("price_eur", p_.get("last_price_eur", p_["avg_price_eur"]))
+                    if p_["qty"] * px_ < 0.5 and not p_.get("sl_order"):
+                        a["cash_eur"] += p_["qty"] * px_
+                        del a["positions"][sym_]
                 a.setdefault("last_record", a["born"])
                 for s, p in a["positions"].items():
                     if s in snap["assets"]:
@@ -1007,6 +1018,9 @@ class Engine:
         L.append(f"LIMITES : position max {self.max_pos_pct(rules, a)} % de ta valeur par actif, ordre max {rules['max_order_eur']:.2f} €, "
                  f"ordre min {'5' if 'binance' in cfg['worlds'][w['mode']]['broker'] and not snap.get('offline') else '1'} €. "
                  "Tu peux trader TOUT actif que ton broker accepte, même absent du radar : utilise l'outil `chercher` pour le trouver.")
+        if snap.get("us_only"):
+            L.append("ATTENTION : ton broker actuel ne permet de trader que les actions américaines. Les bourses européennes et "
+                     "asiatiques sont donc masquées, ce n'est pas un manque de données.")
         exs = snap.get("exchanges") or {}
         if exs:
             L.append("BOURSES : " + " | ".join(f"{e['name'].split(' (')[0]} {'OUVERTE' if e['open'] else 'fermée'} ({e['hours']})"
@@ -1366,6 +1380,8 @@ class Engine:
                 a["positions"][sym] = {"qty": f["qty"], "avg_price_eur": amt_final / f["qty"], "type": x["type"],
                                        "opened": w["clock"], "last_price_eur": x["price_eur"]}
             a["positions"][sym]["tp_pct"], a["positions"][sym]["sl_pct"] = tp, sl
+            if f.get("venue"):
+                a["positions"][sym]["venue"] = f["venue"]
             t = {"t": w["clock"], "real": time.time(), "agent": a["id"], "side": "ACHAT", "symbol": sym, "qty": f["qty"], "price_eur": f["price_eur"],
                  "eur": amt_final, "fee": f["fee_eur"], "pnl": None, "reason": (o.get("raison") or "")[:200], "ref": f["ref"]}
             self._log_trade(w, t)
@@ -1435,8 +1451,8 @@ class Engine:
             a["cash_eur"] += proceeds
             a["realized"] += pnl
             p["qty"] -= sold
-            if p["qty"] * px < 0.01:
-                del a["positions"][sym]
+            if p["qty"] * px < 0.5 or p["qty"] < (p["qty"] + sold) * 0.02:
+                del a["positions"][sym]  # reliquat négligeable (frais prélevés en quantité) : position close
             else:
                 p.pop("sl_order", None)
                 p.pop("sl_stop_usd", None)
@@ -1456,6 +1472,8 @@ class Engine:
             for sym in list(a["positions"]):
                 p = a["positions"].get(sym)
                 if not p:
+                    continue
+                if hasattr(broker, "protects") and not broker.protects(sym, p["type"]):
                     continue
                 try:
                     if p.get("sl_order"):
@@ -1512,6 +1530,7 @@ class Engine:
                 px = snap["assets"][s]["price_eur"] if snap and s in snap["assets"] else p.get("last_price_eur", p["avg_price_eur"])
                 pos.append({"symbol": s, "type": p["type"], "qty": p["qty"], "avg": p["avg_price_eur"], "price": px,
                         "tp": p.get("tp_pct"), "sl": p.get("sl_pct"), "broker_stop": bool(p.get("sl_order")),
+                        "venue": p.get("venue"),
                             "value": p["qty"] * px, "pnl_pct": (px / p["avg_price_eur"] - 1) * 100,
                             "pnl": p["qty"] * (px - p["avg_price_eur"])})
             agents.append({**{k: a[k] for k in ("id", "name", "kind", "parent", "strategy", "alive", "born", "died", "cash_eur",
