@@ -51,6 +51,10 @@ const prime = () => S.d && S.d.agents.find(a => a.id === S.d.prime_id && a.alive
 
 function render() {
   const d = S.d; if (!d) return;
+  const cl = d.client || {};
+  document.body.classList.toggle("ro", !!cl.read_only);
+  document.body.classList.toggle("remote", !!cl.remote);
+  if (cl.remote && (S.tab === "connect" || S.tab === "settings")) S.tab = "dash";
   document.querySelectorAll(".mode").forEach(b => b.classList.toggle("on", b.dataset.mode === S.mode));
   document.querySelectorAll("#tabs button").forEach(b => b.classList.toggle("on", b.dataset.tab === S.tab));
   const p = prime();
@@ -447,7 +451,22 @@ const RULES = [
 function vSettings() {
   const c = S.d.config, r = c.worlds[S.mode].rules, live = S.mode === "live";
   const th = themePref();
-  return `<div class="stack">
+  const cl = S.d.client || {}, rm = c.remote || {};
+  const phone = `<div class="panel"><h3>Accès depuis le téléphone</h3>
+    <p class="small muted" style="margin-top:0">Permet d'ouvrir NOVA depuis un autre appareil, protégé par un code PIN. Les réglages, les connexions, l'armement du réel et la réinitialisation restent possibles uniquement sur cet ordinateur.</p>
+    <div class="form-grid">
+      <div class="field"><label>${rm.pin_hash ? "Nouveau code PIN (laisse vide pour garder l'actuel)" : "Code PIN (6 chiffres ou plus)"}</label><input type="password" inputmode="numeric" autocomplete="new-password" data-path="remote.pin" value=""></div>
+    </div>
+    <div class="row" style="margin-top:12px;gap:22px">
+      <label class="toggle"><input type="checkbox" data-path="remote.enabled" ${rm.enabled ? "checked" : ""}> Autoriser l'accès depuis le téléphone</label>
+      <label class="toggle"><input type="checkbox" data-path="remote.read_only" ${rm.read_only ? "checked" : ""}> Lecture seule (le téléphone ne peut rien modifier)</label>
+    </div>
+    ${rm.enabled ? (cl.bound_lan
+      ? `<div class="notice blue" style="margin-top:14px">Sur ton téléphone, connecté au même Wi-Fi, ouvre <b>http://${esc(cl.lan_ip)}:${cl.port}</b>. Avec Tailscale, utilise l'adresse Tailscale de cet ordinateur à la place, avec le même :${cl.port}.</div>`
+      : `<div class="notice" style="margin-top:14px">Accès activé : <b>ferme NOVA et relance-le</b> pour qu'il s'ouvre au réseau. Windows te demandera peut-être d'autoriser Python dans le pare-feu : choisis « Réseaux privés ».</div>`) : ""}
+    <div class="row" style="margin-top:12px"><button class="btn primary" data-save="1">Enregistrer</button></div>
+  </div>`;
+  return `<div class="stack">${phone}
   <div class="panel"><h3>Apparence</h3>
     <div class="spread"><div><div style="font-weight:600">Thème</div><div class="small muted">Enregistré sur cet appareil.</div></div>
     <span class="seg" role="group" aria-label="Thème">${[["light", "Clair"], ["dark", "Sombre"], ["auto", "Automatique"]].map(([k, l]) => `<button data-theme-set="${k}" class="${th === k ? "on" : ""}">${l}</button>`).join("")}</span></div>

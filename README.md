@@ -54,6 +54,15 @@ Les clés et l'état du bot sont stockés uniquement sur ton ordinateur, dans **
 - **Récompense « cerveau »** : en montant de rang, le bot passe à un modèle Claude plus puissant (désactivable).
 - **Option « le bot paie son cerveau »** : le coût de chaque appel API est déduit de son capital.
 
+## Voir NOVA sur ton téléphone
+
+1. Sur l'ordinateur : Réglages → **Accès depuis le téléphone** → choisis un code PIN (6 chiffres ou plus), coche « Autoriser », enregistre.
+2. **Ferme NOVA et relance-le.** Windows peut demander d'autoriser Python dans le pare-feu : choisis « Réseaux privés ».
+3. Sur le téléphone, connecté au même Wi-Fi, ouvre l'adresse affichée (du type `http://192.168.1.20:8750`) et entre le code.
+4. De n'importe où : installe [Tailscale](https://tailscale.com) (gratuit) sur l'ordinateur et le téléphone, et utilise l'adresse Tailscale de l'ordinateur avec le même port.
+
+Depuis le téléphone, les réglages, les connexions, l'armement du réel et la réinitialisation sont impossibles. Le mode « lecture seule » interdit en plus toute action.
+
 ## Garde-fous
 
 - Position max par actif, montant max par ordre, ordre minimum.

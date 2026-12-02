@@ -184,3 +184,6 @@ td{white-space:nowrap}
 .rings svg{width:76px;height:76px}
 .thought.small{font-size:14px}
 a.btn{text-decoration:none;display:inline-block}a.btn.primary{color:#fff}
+
+.ro [data-act],.ro [data-save],.ro [data-test]{display:none!important}
+.remote #tabs [data-tab="connect"],.remote #tabs [data-tab="settings"]{display:none}

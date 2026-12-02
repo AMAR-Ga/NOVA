@@ -36,7 +36,7 @@ def migrate_legacy_data():
             shutil.copy2(src, os.path.join(DATA_DIR, name))
     return True
 
-SECRET_FIELDS = ("api_key", "key", "secret")
+SECRET_FIELDS = ("api_key", "key", "secret", "pin_hash")
 MASK = "••••••••"
 
 DEFAULT_RULES = {
@@ -110,6 +110,8 @@ DEFAULT_CONFIG = {
                  "rules": dict(copy.deepcopy(DEFAULT_RULES), max_order_eur=10.0, max_daily_loss_pct=15, risk_profile="prudent")},
     },
     "market": {"offline_demo": False},
+    # Accès depuis un autre appareil (téléphone) : désactivé par défaut, protégé par un code PIN
+    "remote": {"enabled": False, "pin_hash": "", "read_only": False},
 }
 
 
