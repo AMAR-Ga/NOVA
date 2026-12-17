@@ -1,95 +1,119 @@
-# NOVA — un bot de trading qui doit survivre
+# NOVA
 
-NOVA est une entité de trading autonome pilotée par Claude. Elle naît avec 50 €, paie un loyer chaque jour et meurt si son capital passe sous un seuil. Si elle gagne de l'argent, elle monte en rang : son loyer baisse, ses limites s'élargissent, son cerveau devient plus puissant et elle peut créer des sous-agents.
+**Une expérience d'économie : que fait un agent d'intelligence artificielle quand il doit gérer un capital… pour survivre ?**
 
-## Démarrer en 2 minutes
+NOVA est une simulation de marché financier dans laquelle un agent IA reçoit 50 €, doit payer un loyer chaque jour et « meurt » si son capital tombe sous un seuil. S'il crée de la valeur, il est récompensé : son loyer baisse, ses limites s'élargissent, il peut déléguer à des sous-agents. À sa mort, il transmet ses leçons à la génération suivante.
 
-1. Installe **Python 3.9 ou plus récent** : https://www.python.org/downloads/ (sous Windows, coche « Add Python to PATH »).
-2. Décompresse le dossier `nova`, puis double-clique sur :
-   - Windows : `lancer-windows.bat`
-   - Mac : `lancer-mac.command` (clic droit → Ouvrir la première fois)
-   - Linux : `./lancer-linux.sh`
-   
-   Tu peux aussi taper `python nova.py` dans un terminal ouvert dans le dossier.
-3. Ton navigateur s'ouvre sur http://127.0.0.1:8750. **Laisse la fenêtre du terminal ouverte** : la fermer endort le bot, et ton ordinateur doit rester allumé pour qu'il continue à vivre.
+L'objectif n'est pas de gagner de l'argent. C'est d'**observer comment des incitations économiques (coûts fixes, récompenses, sanctions, concurrence avec le marché) modifient une prise de décision face au risque.**
 
-Aucune installation de bibliothèque n'est nécessaire.
+> ⚠️ Projet éducatif et expérimental. Rien dans ce dépôt ne constitue un conseil en investissement. Le mode recommandé est la **simulation**, avec de l'argent fictif.
 
-## Les trois étapes conseillées
+---
 
-| Étape | Où | Argent | Ce qu'il faut |
-|---|---|---|---|
-| 1. Démo hors-ligne | Réglages → « Démo hors-ligne » | aucun | rien, marché synthétique accéléré et cerveau sans IA, pour découvrir l'interface |
-| 2. Simulation | monde **SIMULATION** | fictif | une clé API Claude. Le simulateur interne utilise les vrais prix (ou Alpaca Paper / Binance Testnet) |
-| 3. Réel | monde **RÉEL** | ton argent | un compte broker + des clés + l'armement du mode réel |
+## Pourquoi j'ai construit NOVA
 
-Les deux mondes sont totalement séparés : chacun a son bot, son coffre, son historique et son cimetière.
+Je voulais comprendre concrètement des notions que l'on présente souvent de façon abstraite : le risque, la diversification, le coût d'opportunité, l'efficience des marchés. Plutôt que de les lire, j'ai voulu les **mettre en règles** et regarder un agent s'y confronter.
 
-## Connexions
+La question de départ : *si l'on donne à un décideur des contraintes proches de celles d'une entreprise (des charges à payer, des objectifs, un risque de faillite), prend-il de meilleures décisions, ou devient-il imprudent sous la pression ?*
 
-- **Claude** : crée une clé sur https://console.anthropic.com (crédits prépayés, séparés de l'abonnement Claude). Chaque réveil du bot = 1 appel par agent. Avec un réveil toutes les 15 min, ça fait 96 appels par jour : surveille le coût dans l'onglet Coffre.
-- **Alpaca Paper** (gratuit) : actions US + crypto, argent fictif. https://alpaca.markets
-- **Binance Testnet** (gratuit) : crypto, argent fictif. https://testnet.binance.vision
-- **Réel** : Alpaca Live ou Binance. Crée des clés **sans droit de retrait** et, si possible, limitées à ton adresse IP.
+J'ai conçu l'ensemble du projet : les règles du jeu, son économie (loyer, paliers, pressions, rangs), les garde-fous et l'architecture. Pour l'écriture du code, je me suis fait aider par Claude (Anthropic), en orchestrant chaque étape : spécifications, choix techniques, tests et corrections.
 
-Les clés et l'état du bot sont stockés uniquement sur ton ordinateur, dans **`Documents/NOVA-data`** (ou le dossier indiqué par la variable d'environnement `NOVA_DATA`). Ce dossier est séparé du programme : tu peux retélécharger ou mettre à jour NOVA sans rien perdre. Au premier lancement, un ancien dossier `data/` placé à côté du programme y est copié automatiquement. Ne publie jamais ce dossier.
+---
 
-## Les règles du jeu
+## Les règles, vues comme un économiste
 
-- **Mort** : si la valeur du bot (cash + positions) passe sous le seuil (30 € par défaut), il meurt. Ses positions sont vendues, ce qui reste va au coffre, et il laisse ses derniers mots et une leçon à la génération suivante.
-- **Loyer** : 0,50 €/jour par défaut, prélevé en continu et versé dans le **coffre**. Depuis le coffre, tu peux réinvestir l'argent dans le bot, le récupérer ou financer une nouvelle génération.
-- **Pressions** : le stress (0-100) additionne huit pressions, chacune visible dans l'interface et dans le contexte du bot : la mort, le loyer, le palier en cours, le **cash dormant** (exposition sous 80 %, avec perte d'XP chaque heure), la **diversification** (moins de 3 positions, moins de 2 familles d'actifs, positions qui bougent toutes ensemble, aucune action quand la bourse est ouverte), le **retard sur le marché** depuis sa naissance (un panier à parts égales de tous les actifs du radar, pour qu'aucun actif ne serve d'aimant), la **faim** (temps sans nouveau record) et la chute depuis le record.
-- **XP et rangs** : +20 XP par euro gagné au-dessus de son record, paliers franchis ou ratés, XP perdus quand le cash dort. Larve → Survivant → Trader → Stratège → Architecte → Légende.
-- **Paliers** : une échelle d'objectifs (+5 %, +10 %, +20 %… jusqu'à ×10 le capital de naissance), chacun avec une deadline. Palier franchi : +100 XP (plus 50 par niveau), 24 h sans loyer et un trophée. Raté : −75 XP, loyer ×1,5 pendant 48 h, nouvelle tentative.
-- **Stop-loss gardés chez le broker** (Alpaca) : en plus du réflexe géré par NOVA, chaque stop-loss est déposé comme un vrai ordre chez Alpaca. Il reste actif même si l'ordinateur est en veille ou éteint ; au retour, NOVA voit qu'il a été exécuté et met ses comptes à jour. Crypto : ordre stop-limite permanent. Actions fractionnées : ordre stop valable la journée, redéposé à chaque séance. La prise de profit reste gérée par NOVA.
-- **Appétit pour le risque** (Réglages) : Prudent, Équilibré, Agressif (par défaut en simulation) ou Kamikaze. Le style change le discours du bot, la part de capital qu'il doit oser sur des actifs très volatils comme les memecoins (pression « Manque d'audace » : 0, 10, 30 ou 50 %), la taille maximale de ses positions et le multiplicateur d'XP de ses gains spéculatifs (×1 à ×3). En réel, le profil par défaut est Prudent.
-- **Réveil choisi par le bot** : à chaque réflexion, le bot décide quand se réveiller (entre 5 min et 4 h par défaut) et explique pourquoi. Il est réveillé d'office si un réflexe vend, si une position bouge de plus de 5 % ou 30 min avant la deadline de son palier.
-- **Bénéfices encaissés récompensés** : chaque vente gagnante rapporte de l'XP (15 par euro), avec un bonus pour les gains d'affilée. Le bot peut aussi régler les réflexes d'une position existante sans la racheter.
-- **Outils facultatifs** : avant de décider, le bot peut consulter s'il le juge utile `simuler` (probabilité qu'un TP soit touché avant le SL, par rejeu des bougies récentes), `news` (titres récents via Alpaca ou Yahoo Finance) et `scanner` (cassures, survente, compression de volatilité, croisements de moyennes). Ils l'informent, ils ne décident pas ; chaque consultation coûte un appel à Claude de plus. Idées inspirées de [day-trader-skill](https://github.com/Jakeschincariol/day-trader-skill) (Jake Schincariol, licence MIT).
-- **Le monde entier** : cryptos et memecoins (Binance), actions, ETF et indices de toutes les grandes bourses (New York, Paris, Francfort, Amsterdam, Milan, Madrid, Zurich, Londres, Tokyo, Hong Kong), or, pétrole, obligations. Chaque bourse a ses horaires (convertis à l'heure de Paris) et chaque prix est converti en euros. Le radar n'est qu'un échantillon : avec l'outil `chercher`, le bot trouve et achète n'importe quel actif. Le simulateur interne accepte tout. En simulation avec Alpaca Paper ou Binance Testnet, ce que le broker de démo ne sait pas trader (actions européennes, memecoins absents d'Alpaca…) passe automatiquement par le simulateur interne, avec les vrais prix : le bot peut donc tout trader. En argent réel, seul ce que le broker accepte est possible.
-- **Mémoire entre les vies** : à sa mort, le bot fait le bilan complet de sa vie (ses 5 meilleurs et 5 pires trades, avec les raisons qu'il avait données) et en tire 5 à 10 leçons, fusionnées dans la « sagesse de la lignée » (10 leçons au plus, avec la génération qui a appris chacune). La génération suivante en hérite, avec une ligne de résumé par vie passée. La mémoire est activable par génération, pour comparer des lignées avec et sans souvenirs. Idée inspirée de [LLM Trading Arena](https://github.com/engrali93/llm-trading-arena) (engrali93, licence MIT).
-- **Rapports et exports** (onglet Vies) : un rapport imprimable par vie (résultat, statistiques, courbe, meilleur et pire trade, leçons, pensées, tous les ordres), un rapport de toutes les vies (durées, avec ou sans mémoire, évolution de la sagesse) et des exports CSV pour Excel.
-- **Réflexes TP/SL** : chaque achat a une prise de profit et un stop-loss. Ils sont vérifiés toutes les minutes **sans appeler Claude** ; quand un réflexe vend, le bot se réveille dans les 2 minutes pour réinvestir.
-- **Sous-agents** : à partir du rang Stratège, le bot peut créer jusqu'à 3 agents spécialisés, chacun avec une partie de son capital, son propre seuil de mort et son propre loyer. Il peut les rappeler.
-- **Récompense « cerveau »** : en montant de rang, le bot passe à un modèle Claude plus puissant (désactivable).
-- **Option « le bot paie son cerveau »** : le coût de chaque appel API est déduit de son capital.
+Chaque mécanique du jeu traduit une notion d'économie ou de gestion.
 
-## Voir NOVA sur ton téléphone
+| Mécanique de NOVA | Notion économique |
+|---|---|
+| **Loyer quotidien** prélevé sur le capital | Coûts fixes : il faut créer de la valeur rien que pour rester à flot |
+| **Mort** sous un seuil de capital | Faillite et contrainte de solvabilité |
+| **Coffre** qui reçoit le loyer et le capital restant | Rémunération du propriétaire du capital |
+| **Comparaison avec un panier équipondéré** de tous les actifs | Benchmark : battre le marché est difficile (hypothèse d'efficience) |
+| **Pression de diversification** (nombre de positions, familles d'actifs, corrélation) | Théorie du portefeuille (Markowitz) : réduire le risque sans sacrifier le rendement |
+| **Pénalité sur le cash dormant** | Coût d'opportunité de l'argent inutilisé |
+| **Paliers à objectifs et deadlines** (bonus si atteints, loyer majoré sinon) | Incitations et contrats : récompenser la performance… au risque de pousser à la prise de risque |
+| **Profils de risque** (Prudent → Kamikaze) | Aversion au risque et arbitrage rendement / risque |
+| **Stop-loss et prise de profit automatiques** | Gestion du risque et discipline face aux biais émotionnels |
+| **Pause si la perte du jour dépasse un seuil** | Règles prudentielles, comparables aux coupe-circuits des bourses |
+| **« Le bot paie son cerveau »** : chaque appel à l'IA est déduit du capital | Coût de l'information : mieux s'informer a un prix |
+| **Sous-agents** à partir d'un certain rang | Délégation et relation principal-agent |
+| **Mémoire entre les générations** | Apprentissage collectif et transmission de l'expérience |
 
-1. Sur l'ordinateur : Réglages → **Accès depuis le téléphone** → choisis un code PIN (6 chiffres ou plus), coche « Autoriser », enregistre.
-2. **Ferme NOVA et relance-le.** Windows peut demander d'autoriser Python dans le pare-feu : choisis « Réseaux privés ».
-3. Sur le téléphone, connecté au même Wi-Fi, ouvre l'adresse affichée (du type `http://192.168.1.20:8750`) et entre le code.
-4. De n'importe où : installe [Tailscale](https://tailscale.com) (gratuit) sur l'ordinateur et le téléphone, et utilise l'adresse Tailscale de l'ordinateur avec le même port.
+Ce cadre permet de poser des questions concrètes. Un agent sous pression prend-il plus de risques ? La mémoire des générations précédentes améliore-t-elle la survie ? Un objectif trop ambitieux pousse-t-il à l'imprudence (aléa moral) ?
 
-Depuis le téléphone, les réglages, les connexions, l'armement du réel et la réinitialisation sont impossibles. Le mode « lecture seule » interdit en plus toute action.
+---
 
-## Garde-fous
+## Comment ça fonctionne
 
-- Position max par actif, montant max par ordre, ordre minimum.
-- Pause automatique si la perte du jour dépasse un seuil (25 % en simulation, 15 % en réel par défaut).
-- Bouton **Urgence : tout vendre**.
-- Le mode réel doit être armé en tapant une phrase de confirmation, et chaque allocation d'argent réel est vérifiée contre le solde du broker.
-- Le bot ne voit que l'argent qui lui est alloué, même si ton compte broker contient plus.
-- Le serveur n'écoute que sur ton ordinateur (127.0.0.1).
+```
+ Naissance (50 €)
+      │
+      ▼
+ Observation du marché ──► Décision de l'IA (acheter, vendre, attendre, et pourquoi)
+      ▲                              │
+      │                              ▼
+ Réflexes automatiques        Loyer, stress, XP, paliers
+ (stop-loss, prise de profit)        │
+      │                              ▼
+      └──────────── Survie ? ── non ──► Mort : bilan, leçons transmises
+                      │                        à la génération suivante
+                     oui ──► Montée en rang : loyer plus bas, plus de liberté
+```
 
-## Dépannage
+- **Marché réel ou fictif** : prix réels (cryptos, actions de plusieurs bourses mondiales, ETF, or, obligations), convertis en euros, avec un simulateur interne qui n'engage aucun argent.
+- **Décision justifiée** : à chaque réveil, l'agent explique son raisonnement. Toutes les décisions sont enregistrées et consultables.
+- **Niveau de stress** de 0 à 100, calculé à partir de neuf pressions pondérées (survie, loyer, palier, cash dormant, diversification, retard sur le marché, faim de record, chute, manque d'audace).
+- **Rapports et exports** : un rapport imprimable par vie (résultat, courbe, meilleur et pire trade, leçons) et des exports CSV pour Excel.
 
-- **Mac, erreur de certificat SSL** : lance `Install Certificates.command` dans le dossier Applications/Python 3.x.
-- **Port occupé** : `python nova.py 8800`.
-- **« Données de marché indisponibles »** : vérifie ta connexion. Yahoo Finance (actions) peut parfois refuser des requêtes ; la crypto passe par l'API publique de Binance.
-- **Tout recommencer en simulation** : Réglages → Réinitialiser la simulation.
+---
 
-## Structure
+## Ce que ce projet m'a appris
+
+- **Le risque se gère, il ne s'évite pas.** Un agent trop prudent est pénalisé (cash dormant, loyer), un agent trop audacieux meurt vite. L'équilibre se construit avec des règles.
+- **Battre le marché est difficile.** Comparer l'agent à un simple panier équipondéré est un test exigeant.
+- **Les incitations ont des effets pervers.** Une récompense mal calibrée peut encourager exactement le comportement que l'on voulait éviter.
+- **Concevoir un système, c'est faire des arbitrages** : entre simplicité et réalisme, entre coût de l'information et qualité de la décision.
+- **Côté technique** : architecture d'une application (serveur, moteur, interface), utilisation d'API financières et d'une API d'IA, sécurité (clés stockées localement, mode réel verrouillé).
+
+---
+
+## Pistes pour la suite
+
+- Comparer statistiquement des générations **avec et sans mémoire**.
+- Mesurer la performance avec des indicateurs standards : rendement, volatilité, perte maximale (*max drawdown*), ratio de Sharpe.
+- Tester l'effet de chaque incitation en la désactivant une à une, à la manière d'une expérience contrôlée.
+
+---
+
+## Essayer NOVA
+
+Python 3.9 ou plus récent suffit, aucune bibliothèque à installer.
+
+```bash
+python nova.py
+```
+
+L'interface s'ouvre dans le navigateur sur `http://127.0.0.1:8750`. Le mode **Démo hors-ligne** (Réglages) permet de tout découvrir sans clé API ni connexion.
+
+📖 Le mode d'emploi complet (connexions, règles détaillées, garde-fous, dépannage) est dans le **[guide d'utilisation](docs/GUIDE.md)**.
+
+## Structure du code
 
 ```
 nova.py              point d'entrée
-nova/engine.py       cycle de vie : loyer, stress, XP, missions, agents, mort
-nova/brain.py        prompt et appel à l'API Claude (tool use)
-nova/skills.py       outils facultatifs : simulation, news, scanner
+nova/engine.py       cycle de vie : loyer, stress, XP, paliers, agents, mort
+nova/brain.py        construction du contexte et appel à l'IA
+nova/skills.py       outils d'aide à la décision : simulation, actualités, scanner
 nova/lives.py        mémoire entre les vies, rapports et exports
-nova/market.py       données de marché (Binance, Yahoo) et marché de démo
-nova/brokers.py      simulateur, Alpaca, Binance
-nova/server.py       serveur web local + API JSON
-web/                 interface (HTML/CSS/JS sans dépendance)
-Documents/NOVA-data  config et état (hors du dossier du programme, privé)
+nova/market.py       données de marché et marché de démonstration
+nova/brokers.py      simulateur interne et connexion aux courtiers
+nova/server.py       serveur web local et API JSON
+web/                 interface (HTML, CSS, JavaScript, sans dépendance)
 ```
+
+## Crédits
+
+Certaines idées sont inspirées de [day-trader-skill](https://github.com/Jakeschincariol/day-trader-skill) (Jake Schincariol) et de [LLM Trading Arena](https://github.com/engrali93/llm-trading-arena) (engrali93), tous deux sous licence MIT.
+
+Projet distribué sous [licence MIT](LICENSE).
