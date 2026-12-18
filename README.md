@@ -2,7 +2,7 @@
 
 **Une expérience d'économie : que fait un agent d'intelligence artificielle quand il doit gérer un capital… pour survivre ?**
 
-NOVA est une simulation de marché financier dans laquelle un agent IA reçoit 50 € **(budget modifiable)**, doit payer un loyer chaque jour et « meurt » si son capital tombe sous un seuil. S'il crée de la valeur, il est récompensé : son loyer baisse, ses limites s'élargissent, il peut déléguer à des sous-agents. À sa mort, il transmet ses leçons à la génération suivante.
+NOVA est une simulation de marché financier dans laquelle un agent IA reçoit un certain budget, doit payer un loyer chaque jour et « meurt » si son capital tombe sous un seuil. S'il crée de la valeur, il est récompensé : son loyer baisse, ses limites s'élargissent, il peut déléguer à des sous-agents. À sa mort, il transmet ses leçons à la génération suivante. Tous les paramètres sont modifiables.
 
 L'objectif n'est pas de gagner de l'argent. C'est d'**observer comment des incitations économiques (coûts fixes, récompenses, sanctions, concurrence avec le marché) modifient une prise de décision face au risque.**
 
@@ -47,7 +47,7 @@ Ce cadre permet de poser des questions concrètes. Un agent sous pression prend-
 ## Comment ça fonctionne
 
 ```
- Naissance (50 €)
+ Naissance (X €)
       │
       ▼
  Observation du marché ──► Décision de l'IA (acheter, vendre, attendre, et pourquoi)
