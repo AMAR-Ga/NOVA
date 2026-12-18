@@ -36,6 +36,8 @@ Les clés et l'état du bot sont stockés uniquement sur ton ordinateur, dans **
 
 ## Les règles du jeu
 
+**IMPORTANT** : Tous les paramètres sont modifiables, ce qui est présenté est par défaut.
+
 - **Mort** : si la valeur du bot (cash + positions) passe sous le seuil (30 € par défaut), il meurt. Ses positions sont vendues, ce qui reste va au coffre, et il laisse ses derniers mots et une leçon à la génération suivante.
 - **Loyer** : 0,50 €/jour par défaut, prélevé en continu et versé dans le **coffre**. Depuis le coffre, tu peux réinvestir l'argent dans le bot, le récupérer ou financer une nouvelle génération.
 - **Pressions** : le stress (0-100) additionne huit pressions, chacune visible dans l'interface et dans le contexte du bot : la mort, le loyer, le palier en cours, le **cash dormant** (exposition sous 80 %, avec perte d'XP chaque heure), la **diversification** (moins de 3 positions, moins de 2 familles d'actifs, positions qui bougent toutes ensemble, aucune action quand la bourse est ouverte), le **retard sur le marché** depuis sa naissance (un panier à parts égales de tous les actifs du radar, pour qu'aucun actif ne serve d'aimant), la **faim** (temps sans nouveau record) et la chute depuis le record.
