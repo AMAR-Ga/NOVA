@@ -78,14 +78,6 @@ Ce cadre permet de poser des questions concrètes. Un agent sous pression prend-
 
 ---
 
-## Pistes pour la suite
-
-- Comparer statistiquement des générations **avec et sans mémoire**.
-- Mesurer la performance avec des indicateurs standards : rendement, volatilité, perte maximale (*max drawdown*), ratio de Sharpe.
-- Tester l'effet de chaque incitation en la désactivant une à une, à la manière d'une expérience contrôlée.
-
----
-
 ## Essayer NOVA
 
 Python 3.9 ou plus récent suffit, aucune bibliothèque à installer.
